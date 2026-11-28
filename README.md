@@ -188,7 +188,7 @@ A 1 Hz edge on GPIO23 (GPS PPS or DS3231 SQW) is compared against the ADC sample
 
 ### Sample Timestamps
 
-An output sample stands for an input-sample position: the count at its newest input, minus the ADC sinc³ delay (1.5 periods) and the FIR delay ((taps − 1) / 2). That position is turned into UTC by one of two models. Every sample records which one, as its time quality.
+An output sample stands for an input-sample position: the count at its newest input, minus the ADC filter delay (0.75 periods at OSR 4096: sinc³ at 1024 then sinc¹ at 4) and the FIR delay ((taps − 1) / 2). That position is turned into UTC by one of two models. Every sample records which one, as its time quality.
 
 | Quality | When | How | Grade |
 |---|---|---|---|
@@ -225,16 +225,9 @@ Host simulation, with the real timing code, a 23.4 ppm fast ADC clock, a 12 ppm 
 - If the capture timer can't be set up, the station falls back to `isr` and says so in `/api/acq` `capture`.
 - `mcpwm` stays opt-in until it has passed the bench checks below.
 
-### 1 Hz Template Subtraction
+### 1 Hz Interference
 
-`refsub=1` removes interference that repeats exactly once per reference period, such as the 1 Hz square wave that SQW or PPS switching puts into the channels. Each channel learns the average input over one period, one bin per input sample, and subtracts it before the FIR. Ground motion doesn't repeat at exactly 1 Hz, so it averages out of the template.
-
-- Off by default. Live: no acquisition restart, and switching it on clears the template.
-- Learns for 10 periods before it subtracts, then follows changes with time constant `refsub_tc` (default 300 s).
-- `refsub_gate` (default 6 x residual rms) keeps strong events out of the template, so a quake doesn't echo back as a 1 Hz artifact.
-- No reference edge for 3 s: the template freezes and subtraction stops until edges return.
-- Output samples carry flag bit 6 (information, not a fault). `/api/acq` shows the state and each template's peak to peak.
-- Bench result, assembled station, EQAMP unpowered: H's 1 Hz square went from 84 to 22 µV p-p (EQAMP-output referred) after 300 periods, Z's to the noise. The floor away from the harmonics didn't change.
+SQW (or PPS) switching on the 1 Hz reference input can put a small 1 Hz line, with harmonics, into the channels. The firmware keeps GPIO23's internal pull-up off, which removed the part that came from its current. It doesn't subtract what is left: a station-side template can't tell interference from repeatable ground motion, and it can replay what it learned. The counts stay as the ADC produced them; any such correction belongs offline, on a copy, with provenance. The `refsub` settings of earlier builds are accepted and ignored.
 
 ### Bench Checks for Timing
 
@@ -361,7 +354,6 @@ curl --data-binary @vseismo.cfg http://vseismo/api/config/import
 | Acquisition | `clk_src`, `clk_hz`, `osr`, `decim`, `taps` |
 | Per channel (N = 0, 1) | `chN_name`, `chN_pga`, `chN_phase`, `chN_gcal`, `chN_ocal`, `chN_div`, `chN_amp`, `chN_sens` |
 | Timing | `ref`, `ref_edge`, `rtc`, `capture` |
-| 1 Hz template | `refsub`, `refsub_tc`, `refsub_gate` (live, no restart) |
 | Mains | `mains` (own NVS key, outside the blob, so an OTA rollback keeps the config) |
 | Station | `station`, `network` |
 | Network | `hostname`, `port`, `login`, `user`, `pass` |

@@ -151,8 +151,8 @@ curl 'http://vseismo/api/wave?since=0&max=5'
   - two neighbouring samples aren't one period apart to within half a period: a sample-clock step (a leap second, a bad RTC seed corrected).
 - `epoch` is 0..65535 and wraps. Compare it for equality only. A recorder starts a new segment (a new miniSEED record) when it changes.
 - `boot` is a random nonzero number drawn after each boot. `seq` starts at 0 on every boot, so a changed `boot` means a reboot and the old `next` no longer applies. Resume from `since=0`, which returns the oldest samples held.
-- Timestamps are corrected for the full group delay (ADC sinc3, 1.5 input periods, plus the FIR, (taps − 1) / 2 input periods), so they mark when the ground moved.
-- `flags` has one entry per sample. A bit is set when the FIR window of that sample held an input of that kind. A sample flagged with bits 0 to 5 is still on the correct time grid, but its value is not a clean measurement. Bit 6 is information only.
+- Timestamps are corrected for the full group delay (the ADC filter: sinc3 at up to OSR 1024, followed by a sinc1 of OSR / 1024 from 2048 up, 0.7496 input periods at OSR 4096; plus the FIR, (taps − 1) / 2 input periods), so they mark when the ground moved.
+- `flags` has one entry per sample. A bit is set when the FIR window of that sample held an input of that kind. A flagged sample is still on the correct time grid, but its value is not a clean measurement.
 
 | Bit | Value | Meaning |
 |---|---|---|
@@ -162,7 +162,6 @@ curl 'http://vseismo/api/wave?since=0&max=5'
 | 3 | 8 | Clip: an input sample was within 16 counts of full scale |
 | 4 | 16 | Bench input on CH0: its mux was on a short or test signal (`/api/acq/cmd` `mux`), or came back from one less than a filter window ago. The CH0 value is not ground motion |
 | 5 | 32 | Bench input on CH1, likewise |
-| 6 | 64 | 1 Hz template subtracted (`refsub=1`) on at least one channel. Information, not a fault: the value is a clean measurement |
 
 - After a restart, output starts only once the FIR history holds settled data (taps + 3 input samples), so there's no ramp up from zero.
 - Poll again with `since=<next>`. If `seq0` isn't the `next` you asked for, there's a gap.
@@ -197,9 +196,6 @@ curl 'http://vseismo/api/wave?since=118000&max=1000&order=oldest'
 | `drdy_rate_bad` | checks | 1 s checks where `drdy_rate` was more than 5 % off `fs_in`: edges counted twice (wrong edge, glitches) or missed. Should stay 0. |
 | `edge_fixes` | passes | Reads whose DRDY edge count was corrected from the edge times. After a flash stall longer than the ADC's 2-deep FIFO, the first read gives a very narrow extra DRDY pulse (which the capture latches), and an overflowed FIFO pulses DRDY only every other period. The station keeps only edges on the sample grid and counts the periods between them, so the sample grid doesn't slip. A few per NVS page erase or OTA is normal; the held samples show in `overruns`. |
 | `ring_len` | output samples | Samples the station keeps for `/api/wave`: 131072 in PSRAM, or 4096 in internal RAM when the board has no PSRAM. Divide by `fs_out` for the history in seconds. |
-| `refsub.state` | | 1 Hz template subtraction: `off`, `learning` (under 10 periods, not subtracting yet), `active`, `no_ref` (no reference edge for 3 s: frozen, not subtracting), `no_mem` |
-| `refsub.periods` | periods | Reference periods learned since the template was cleared (switching it on, or an acquisition restart) |
-| `refsub.tc`, `refsub.gate` | s, x rms | The settings in effect |
 
 ## /api/acq channel fields
 
@@ -213,8 +209,6 @@ curl 'http://vseismo/api/wave?since=118000&max=1000&order=oldest'
 | `vel_ums` | µm/s | Ground velocity in the passband: `amp_mv / amp / sens`. `null` until both `amp` and `sens` are set. |
 | `dbfs` | dB | Sine-equivalent level relative to full scale |
 | `mux` | | Input in effect: `normal` (amplifier), `short`, `testp` or `testn`. Not saved; any acquisition restart and every reboot return it to `normal` |
-| `refsub_pp` | counts | Peak to peak of the channel's 1 Hz template, at the ADC. Includes the template's own noise, which shrinks as it learns. 0 when `refsub` is off |
-| `refsub_pp_uv` | µV | `refsub_pp` at the ADC pin |
 
 ## Settings keys
 
@@ -233,9 +227,7 @@ curl 'http://vseismo/api/wave?since=118000&max=1000&order=oldest'
 | `rtc` | 0, 1 | Reboot. Implied by `ref=rtc`: the SQW only runs once the DS323x is configured, so with `ref=rtc` the RTC is driven (and `/api/status` `rtc.enabled` is `true`) whatever this value says. |
 | `capture` | `isr` (default), `mcpwm` | Reboot. How DRDY and 1 Hz reference edges are timed. `isr`: a GPIO interrupt reads esp_timer, about 10 µs of jitter under WiFi load. `mcpwm`: one MCPWM capture timer latches both edges in hardware at 6.25 ns, kept as µs (0.3 µs rms rounding). If the capture timer can't be set up, the station falls back to `isr`; `/api/acq` `capture` shows what is in use. |
 | `mains` | 0 (default), 1 | Reboot. Mains zero-cross on GPIO3, see `/api/status: mains`. Stored in its own NVS key, not in the config blob, so firmware without it keeps its whole config on an OTA rollback. Factory reset clears it. |
-| `refsub` | 0 (default), 1 | Immediate, no restart. Subtract a learned 1 Hz template from each channel: interference phase-locked to the 1 Hz reference (SQW or PPS switching on the carrier). The template is the average input over one reference period, one bin per input sample, taken before the FIR; its mean is removed, so DC and `chN_ocal` are untouched. Switching it on clears the template. Not applied to a channel on a bench mux setting. Output samples carry flag bit 6. Side effect: notches about 1/(π x `refsub_tc`) wide at 1, 2, 3 Hz and up. |
-| `refsub_tc` | 30..3600 s (default 300) | Immediate. Template time constant: a plain average up to this many periods, then an exponential one. Shorter follows interference that changes; longer gives a quieter template |
-| `refsub_gate` | 0..20 (default 6) | Immediate. A sample updates the template only within this many times the residual rms (strong events stay out of it). 0 = no gate |
+| `refsub`, `refsub_tc`, `refsub_gate` | any | Accepted and ignored. The 1 Hz template subtraction of earlier builds was removed; the keys stay so older exported settings import |
 | `chN_name` | 1-7 characters | Immediate |
 | `chN_pga` | 1, 2, 4 .. 128 | Restarts acquisition |
 | `chN_phase` | -512..511 modulator clocks | Restarts acquisition |

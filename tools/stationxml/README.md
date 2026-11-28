@@ -15,7 +15,7 @@ The script reads the station's live settings (`/api/config`, `/api/acq`), so the
 | 5. sinc3 | modulator rate / OSR, unity gain (droop under 0.1 dB below 40 Hz) | `clk_hz`, `osr` |
 | 6. FIR | the firmware's 201-tap Blackman windowed sinc, decimate by 10 | same formula as `fir_design()` in `main/acq.c`, Q30-rounded |
 
-The firmware already subtracts the filter group delay from every timestamp (101.5 ms at 100 SPS), so each decimation stage carries `correction = delay`. Readers then leave the times alone.
+The firmware already subtracts the filter group delay from every timestamp (100.750 ms at 100 SPS and OSR 4096: 0.750 ms of ADC filter plus 100 ms of FIR), so each decimation stage carries `correction = delay`. Readers then leave the times alone.
 
 Coordinates are always rounded to 0.01 degree (about 1 km).
 
@@ -35,8 +35,8 @@ docker run --rm --network host -v "$PWD":/work vseismo/stationxml \
 ```
 
 ```
-EHZ: 1.69e+10 counts/(m/s) at 6.0 Hz, 100 SPS, filter delay 101.50 ms (already removed from the timestamps)
-EH1: 1.69e+10 counts/(m/s) at 6.0 Hz, 100 SPS, filter delay 101.50 ms (already removed from the timestamps)
+EHZ: 1.69e+10 counts/(m/s) at 6.0 Hz, 100 SPS, filter delay 100.75 ms (already removed from the timestamps)
+EH1: 1.69e+10 counts/(m/s) at 6.0 Hz, 100 SPS, filter delay 100.75 ms (already removed from the timestamps)
 wrote XX.VSEIS.xml
 wrote XX.VSEIS.png
 ```

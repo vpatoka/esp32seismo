@@ -145,11 +145,13 @@ The droop is negligible inside the EQAMP's 20 Hz band. It belongs in the instrum
 
 ### 3.2 Delay and settling
 
-The sinc³ impulse response is symmetric and $3\,\text{OSR}$ modulator clocks long, so its group delay is
+Up to OSR 1024 the filter is the sinc³ alone. From OSR 2048 up the sinc³ runs at a fixed OSR of 1024 and a sinc¹ of $N_1 = \text{OSR}/1024$ follows it (SBAS853A 8.3.7.1.2). Both impulse responses are symmetric, so the group delay is the sum of their half lengths, in modulator clocks:
 
-$$ \tau_\text{sinc} = \frac{3\,\text{OSR}}{2 f_\text{MOD}} = 1.5\,T_s \quad (1.5 \text{ ms at } 1000 \text{ SPS}) $$
+$$ \tau_\text{adc} = \frac{\tfrac{3}{2}(N_3 - 1) + \tfrac{1}{2} N_3 (N_1 - 1)}{f_\text{MOD}}, \quad N_3 = \min(\text{OSR}, 1024) $$
 
-and its output is fully settled $3\,T_s$ after any discontinuity: a reset, a SYNC, or an input step. The firmware subtracts the delay from every timestamp (section 6.4) and holds back or flags the first three samples after a SYNC (section 5.5). The exact latency is a bench check.
+At OSR 4096 and $f_\text{MOD}$ = 4.096 MHz that is $(1534.5 + 1536)/4.096\text{ MHz} = 749.6\ \mu\text{s} = 0.7496\,T_s$; at OSR 1024 it is $1.4985\,T_s$. TI gives the settling time as 8792 CLKIN cycles (1.07 ms) at OSR 4096; the firmware holds 3 samples, which covers every OSR. Until vseismo `c5e9070` the firmware used $1.5\,T_s$ at every OSR, so timestamps at OSR 4096 were 0.75 ms early.
+
+The output is fully settled after any discontinuity: a reset, a SYNC, or an input step. The firmware subtracts the delay from every timestamp (section 6.4) and holds back or flags the first three samples after a SYNC (section 5.5). The exact latency is a bench check.
 
 ---
 
@@ -312,13 +314,13 @@ The sample path has no floating point. Coefficients are Q30, samples 24-bit, and
 
 $$ |acc| \le 2^{23} \sum |h_n| \cdot 2^{30} \approx 2^{53} $$
 
-well inside 63 bits. The result is rounded with $(acc + 2^{29}) \gg 30$. The DC gain error from coefficient rounding is on the order of $10^{-9}$. Only every $D$-th output is computed.
+well inside 63 bits. The result is rounded with $(acc + 2^{29}) \gg 30$. One half of the taps is quantized and mirrored, and the centre tap is set so the taps sum to exactly $2^{30}$: unity DC gain, exactly. The symmetric taps are folded, one multiply per pair, bit-identical to the direct form. Only every $D$-th output is computed.
 
 ### 6.4 Total delay
 
 Linear phase gives a constant group delay of $(N-1)/2$ input periods. Added to the converter's:
 
-$$ D_\text{total} = 1.5 + \frac{N - 1}{2} \ \text{input periods} = 101.5 \text{ ms at the default point} $$
+$$ D_\text{total} = \tau_\text{adc} f_s + \frac{N - 1}{2} \ \text{input periods} = 0.7496 + 100 = 100.750 \text{ ms at the default point} $$
 
 An output sample therefore stands for input-sample position $n - D_\text{total}$, where $n$ is the input count at its newest input. Timestamps mark when the ground moved, not when the sample left the filter.
 
