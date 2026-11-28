@@ -16,7 +16,7 @@
 
 #define NVS_NAMESPACE          "seismo"
 #define NVS_KEY_CONFIG         "config"
-#define SEISMO_CONFIG_VERSION  2       /* 2: capture */
+#define SEISMO_CONFIG_VERSION  3       /* 2: capture; 3: refsub */
 
 /* HTTP API contract version, reported as "api" in /api/status, /api/config,
  * /api/acq and /api/fw/info. Additive changes only. See doc/API.md. */
@@ -59,6 +59,10 @@ typedef struct {
     seismo_ch_cfg_t ch[ACQ_NCH];
     /* v2 */
     uint8_t  capture;        /* acq_capture_t: edge timing, isr or mcpwm */
+    /* v3 */
+    uint8_t  refsub;         /* 1 Hz reference template subtraction on */
+    uint8_t  refsub_gate;    /* x residual rms; 0 = no gate */
+    uint16_t refsub_tc;      /* template time constant, s */
 } seismo_config_t;
 
 extern seismo_config_t g_config;
@@ -109,6 +113,7 @@ void      config_wifi_reset(void);      /* does not return */
 
 /** @brief Acquisition settings derived from the config. */
 void      config_to_acq(const seismo_config_t *c, acq_settings_t *s);
+void      config_to_refsub(const seismo_config_t *c, acq_refsub_t *r);
 
 /* ── Settings outside the blob ────────────────────────────────────────────
  * "mains" lives in its own NVS key (NVS_KEY_MAINS, u8) and not in

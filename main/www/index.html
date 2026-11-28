@@ -297,7 +297,8 @@ function drawDrum(){
   // violet = bench input (mux short or test signal on either channel).
   // Runs of the same kind merge into one band; a band is at least 2 px so one sample shows.
   var fb=S.flags,fn=Math.min(fb.length,N),fo=fb.length-fn,fi=0;
-  var kindOf=function(f){return !f?null:(f&8)?'--bad':(f&0x30)?'--test':'--warn';};
+  // 0x40 (1 Hz template subtracted) is information, not a band.
+  var kindOf=function(f){f&=0x3f;return !f?null:(f&8)?'--bad':(f&0x30)?'--test':'--warn';};
   g.globalAlpha=.22;
   while(fi<fn){var kd=kindOf(fb[fo+fi]);if(!kd){fi++;continue;}
     var fj=fi;while(fj+1<fn&&kindOf(fb[fo+fj+1])===kd)fj++;

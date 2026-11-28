@@ -33,6 +33,14 @@
  * 0.4 x the output rate (40 Hz at 100 SPS). Coefficients in Q30, samples
  * 24-bit, accumulated in int64: no float on the sample path. Output is
  * held back after a restart until the history holds only settled data.
+ *
+ * 1 Hz reference template (refsub): interference phase-locked to the 1 Hz
+ * reference (SQW or PPS switching on the carrier) is learned per channel as
+ * the average input over one reference period, one bin per input sample, and
+ * subtracted before the FIR. The phase is the time since the latest edge;
+ * both come from the same capture counter. Ground motion does not repeat at
+ * exactly 1 Hz, so it averages out of the template. The template's mean is
+ * removed, so DC and OCAL are untouched. Q16 integers, no float.
  */
 
 #include "acq.h"
@@ -68,7 +76,14 @@ static const char *TAG = "ACQ";
 #define BITS_PROBE_FRAMES 64
 
 /* Index into s_taint[] = bit position of the ACQ_F_* flag */
-#define TAINT_N           6
+#define TAINT_N           7
+
+#define REFSUB_BINS_MAX     2000
+#define REFSUB_MIN_PERIODS  10          /* learned periods before subtracting */
+#define REFSUB_LEARN_US     1500000     /* latest edge older than this: stop learning */
+#define REFSUB_APPLY_US     3000000     /* and this: stop subtracting */
+#define REFSUB_PERIOD_US    1000000
+#define REFSUB_VAR_SHIFT    13          /* residual variance average, 8 s at 1000 SPS */
 
 static TaskHandle_t s_task;
 static volatile uint32_t s_drdy_cnt;                /* written by the ISR only */
@@ -125,6 +140,23 @@ static struct { uint16_t epoch; double fs; } s_fs_tab[FS_TAB_N];
 static uint32_t s_fs_n;
 
 static bool s_ledc_on;
+
+/* 1 Hz reference template (refsub) */
+static volatile int64_t s_ref_edge_us;      /* ISR writes; read with refsub_edge() */
+static acq_refsub_t     s_rs_req;           /* acq_set_refsub() */
+static volatile bool    s_rs_req_flag;
+static acq_refsub_t     s_rs;               /* in effect; task-owned */
+static int64_t *s_tpl[ACQ_NCH];             /* per bin: average input minus s_rs_dc, counts Q16 */
+static int64_t  s_tpl_sum[ACQ_NCH];         /* sum over the bins, for the mean */
+static int64_t  s_rs_dc[ACQ_NCH];           /* slow running mean of the input, counts Q16 */
+static bool     s_rs_dc_ok[ACQ_NCH];
+static int64_t  s_rs_var[ACQ_NCH];          /* residual variance, counts^2 */
+static int      s_rs_bins = 1;
+static int      s_rs_dc_shift = 15;         /* running mean over about 32 s */
+static int      s_rs_last_k = -1;
+static uint32_t s_rs_periods;
+static uint8_t  s_rs_state;
+static void refsub_pp(double *pp);
 
 /* ═════════════════════════════════════════════════════════════════════════
  * Deferred log
@@ -557,8 +589,13 @@ static void stats_push(const int32_t *v)
     bool crc = s_st.crc_errors != s_acc.crc0;
     bool ovr = s_st.overruns != s_acc.ovr0;
     bool sta = s_st.status_events != s_acc.stat0;
+    double pp[ACQ_NCH];
+    refsub_pp(pp);
     portENTER_CRITICAL(&s_mux);
     memcpy(s_st.ch, out, sizeof(out));
+    memcpy(s_st.refsub_pp, pp, sizeof(pp));
+    s_st.refsub_state = s_rs.on ? s_rs_state : ACQ_REFSUB_OFF;
+    s_st.refsub_periods = s_rs_periods;
     portEXIT_CRITICAL(&s_mux);
 
     if (clip) fault_raise(FAULT_ADC_CLIP); else fault_clear(FAULT_ADC_CLIP);
@@ -720,6 +757,121 @@ static void bump_epoch(void)
     portEXIT_CRITICAL(&s_mux);
 }
 
+/* ── 1 Hz reference template ───────────────────────────────────────────── */
+
+/* The ISR writes the 64-bit time in one go; reread until a pair agrees so
+ * the task never sees half of an old value and half of a new one. */
+static int64_t refsub_edge(void)
+{
+    int64_t a, b;
+    do { a = s_ref_edge_us; b = s_ref_edge_us; } while (a != b);
+    return a;
+}
+
+/* 32 KB, in PSRAM: long enough to cost the stream its FIFO margin right
+ * after a flash write. Only where the stream is stopped (reconfigure) or the
+ * task is not using the template (refsub off). */
+static void refsub_clear_mem(void)
+{
+    for (int c = 0; c < ACQ_NCH; c++) {
+        if (s_tpl[c]) memset(s_tpl[c], 0, REFSUB_BINS_MAX * sizeof(int64_t));
+    }
+}
+
+/* Counters only: cheap enough for the streaming path. The bins must already
+ * be zero. */
+static void refsub_reset(double fs_in)
+{
+    for (int c = 0; c < ACQ_NCH; c++) {
+        s_tpl_sum[c] = 0;
+        s_rs_dc[c] = 0;
+        s_rs_dc_ok[c] = false;
+        s_rs_var[c] = 0;
+    }
+    long bins = lround(fs_in);
+    s_rs_bins = bins < 1 ? 1 : bins > REFSUB_BINS_MAX ? REFSUB_BINS_MAX : (int)bins;
+    /* About 32 s: long enough that the 1 Hz component barely ripples it. */
+    s_rs_dc_shift = 5;
+    while (s_rs_dc_shift < 24 && (1L << (s_rs_dc_shift - 5)) < bins) s_rs_dc_shift++;
+    s_rs_last_k = -1;
+    s_rs_periods = 0;
+}
+
+static void refsub_take_request(void)
+{
+    if (!s_rs_req_flag) return;
+    s_rs_req_flag = false;
+    acq_refsub_t r = s_rs_req;
+    if (r.on && !s_rs.on) refsub_reset(s_st.fs_in);    /* acq_set_refsub() cleared the bins */
+    s_rs = r;
+    note(ESP_LOG_INFO, "1 Hz template subtraction %s (tc %u s, gate %u)",
+         r.on ? "on" : "off", r.tc_s, r.gate);
+}
+
+/* The correction for input sample raw[] at time t. learn says which channels
+ * may update the template with this sample. Returns true when cor[] applies. */
+static bool refsub_step(const int32_t *raw, int64_t t, const bool *learn, int32_t *cor)
+{
+    if (!s_rs.on) { s_rs_state = ACQ_REFSUB_OFF; return false; }
+    if (!s_tpl[0] || !s_tpl[ACQ_NCH - 1]) { s_rs_state = ACQ_REFSUB_NO_MEM; return false; }
+    int64_t e = refsub_edge();
+    int64_t age = e ? t - e : -1;
+    if (age < 0 || age >= REFSUB_APPLY_US) { s_rs_state = ACQ_REFSUB_NO_REF; return false; }
+
+    int k = (int)(((age % REFSUB_PERIOD_US) * s_rs_bins) / REFSUB_PERIOD_US);
+    bool fresh = age < REFSUB_LEARN_US;
+    if (fresh && k < s_rs_last_k) s_rs_periods++;      /* wrapped: one more period */
+    s_rs_last_k = k;
+
+    /* Plain average while young, then an exponential one with time constant tc. */
+    uint32_t n = s_rs_periods + 1;
+    int64_t a = n < s_rs.tc_s ? 65536 / n : 65536 / (s_rs.tc_s ? s_rs.tc_s : 1);
+    bool ready = s_rs_periods >= REFSUB_MIN_PERIODS;
+    int64_t g2 = (int64_t)s_rs.gate * s_rs.gate;
+
+    for (int c = 0; c < ACQ_NCH; c++) {
+        int64_t *tp = &s_tpl[c][k];
+        if (learn[c]) {
+            int64_t x = (int64_t)raw[c] << 16;
+            if (!s_rs_dc_ok[c]) { s_rs_dc[c] = x; s_rs_dc_ok[c] = true; }
+            s_rs_dc[c] += (x - s_rs_dc[c]) >> s_rs_dc_shift;
+        }
+        if (fresh && learn[c]) {
+            int64_t x = ((int64_t)raw[c] << 16) - s_rs_dc[c];
+            int64_t r = (x - *tp) >> 16;
+            int64_t r2 = r * r;
+            bool gated = g2 && ready && s_rs_var[c] > 0;
+            int64_t lim = gated ? g2 * s_rs_var[c] : r2;
+            if (!gated || r2 <= lim) {
+                int64_t d = ((x - *tp) * a) >> 16;
+                *tp += d;
+                s_tpl_sum[c] += d;
+            }
+            /* Winsorised: a quake raises the rms only slowly, so it stays gated out. */
+            s_rs_var[c] += ((r2 < lim ? r2 : lim) - s_rs_var[c]) >> REFSUB_VAR_SHIFT;
+        }
+        int64_t dev = *tp - s_tpl_sum[c] / s_rs_bins;
+        cor[c] = (int32_t)((dev + (1 << 15)) >> 16);
+    }
+    s_rs_state = ready ? ACQ_REFSUB_ACTIVE : ACQ_REFSUB_LEARNING;
+    return ready;
+}
+
+/* Peak to peak of each template, for the status page. Once a second. */
+static void refsub_pp(double *pp)
+{
+    for (int c = 0; c < ACQ_NCH; c++) {
+        pp[c] = 0;
+        if (!s_rs.on || !s_tpl[c] || s_rs_periods == 0) continue;
+        int64_t mn = INT64_MAX, mx = INT64_MIN;
+        for (int k = 0; k < s_rs_bins; k++) {
+            if (s_tpl[c][k] < mn) mn = s_tpl[c][k];
+            if (s_tpl[c][k] > mx) mx = s_tpl[c][k];
+        }
+        pp[c] = (double)(mx - mn) / 65536.0;
+    }
+}
+
 /* One input period. raw is NULL for a lost sample; ev carries ACQ_F_GAP or
  * ACQ_F_CRC when the value must not be trusted. Held inputs repeat the last
  * good sample: the FIR keeps its grid and the output carries the flag. */
@@ -737,13 +889,29 @@ static void push_input(const int32_t *raw, int64_t t, uint8_t ev)
         ev |= ACQ_F_UNSETTLED;
         real = false;
     }
+    bool learn[ACQ_NCH];
     for (int c = 0; c < ACQ_NCH; c++) {
+        learn[c] = false;
         if (real) {
-            if (raw[c] >= CLIP_COUNTS || raw[c] <= -CLIP_COUNTS) {
+            bool clip = raw[c] >= CLIP_COUNTS || raw[c] <= -CLIP_COUNTS;
+            if (clip) {
                 s_acc.clips[c]++;
                 ev |= ACQ_F_CLIP;
             }
-            s_hold[c] = raw[c];
+            learn[c] = !clip && s_mux_now[c] == ADS_MUX_NORMAL;
+        }
+    }
+    int32_t cor[ACQ_NCH] = { 0 };
+    bool sub = real && refsub_step(raw, t, learn, cor);
+    for (int c = 0; c < ACQ_NCH; c++) {
+        if (real) {
+            /* Not on a bench input: the interference is not on the internal short. */
+            if (sub && s_mux_now[c] == ADS_MUX_NORMAL) {
+                s_hold[c] = raw[c] - cor[c];
+                ev |= ACQ_F_REFSUB;
+            } else {
+                s_hold[c] = raw[c];
+            }
         }
         s_hist[c][s_hpos] = s_hold[c];
     }
@@ -1064,9 +1232,11 @@ static bool reconfigure(void)
     }
     portEXIT_CRITICAL(&s_mux);
     stats_reset((uint32_t)lround(fs_in / decim));
+    refsub_clear_mem();                 /* the stream is stopped here */
+    refsub_reset(fs_in);                /* bins follow the input rate */
 
     if (ok) {
-        ESP_LOGI(TAG, "Running: %.4f SPS in, decimate by %d (%d taps), %.4f SPS out, delay %.2f ms",
+        ESP_LOGI(TAG, "Running:%.4f SPS in, decimate by %d (%d taps), %.4f SPS out, delay %.2f ms",
                  fs_in, decim, s_taps, fs_in / decim, gd * 1000.0);
         ads_sync_pulse();
         resume_stream();
@@ -1114,6 +1284,8 @@ static void acq_task(void *arg)
             s_nodrdy_n = 0;
             ok = reconfigure();
         }
+
+        refsub_take_request();
 
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
         esp_task_wdt_reset();
@@ -1181,6 +1353,11 @@ esp_err_t acq_start(const acq_settings_t *s, acq_capture_t capture)
     ESP_LOGI(TAG, "Output ring: %lu samples (%lu KB) in %s", (unsigned long)s_ring_len,
              (unsigned long)(s_ring_len * sizeof(acq_sample_t) / 1024),
              s_ring_len == ACQ_RING_LEN_PSRAM ? "PSRAM" : "internal RAM");
+    for (int c = 0; c < ACQ_NCH; c++) {
+        s_tpl[c] = heap_caps_calloc(REFSUB_BINS_MAX, sizeof(int64_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_tpl[c]) s_tpl[c] = heap_caps_calloc(REFSUB_BINS_MAX, sizeof(int64_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!s_tpl[c]) ESP_LOGW(TAG, "No memory for the CH%d 1 Hz template: refsub unavailable", c);
+    }
     s_set = *s;
     esp_err_t err = ads_bus_init();
     if (err != ESP_OK) {
@@ -1207,6 +1384,33 @@ void acq_pause(void)
 }
 
 void acq_request_sync(void) { s_sync_req = true; }
+
+void IRAM_ATTR acq_ref_edge(int64_t t_us)
+{
+    s_ref_edge_us = t_us;
+}
+
+void acq_set_refsub(const acq_refsub_t *r)
+{
+    acq_refsub_t v = *r;
+    if (v.tc_s < ACQ_REFSUB_TC_MIN) v.tc_s = ACQ_REFSUB_TC_MIN;
+    if (v.tc_s > ACQ_REFSUB_TC_MAX) v.tc_s = ACQ_REFSUB_TC_MAX;
+    if (v.gate > ACQ_REFSUB_GATE_MAX) v.gate = ACQ_REFSUB_GATE_MAX;
+    v.on = v.on ? 1 : 0;
+    if (s_rs_req_flag == false && memcmp(&v, &s_rs, sizeof(v)) == 0) return;
+    /* Off to on: clear the bins here, in the caller. While refsub is off the
+     * acquisition task does not touch them. */
+    if (v.on && !s_rs.on && !s_rs_req_flag) refsub_clear_mem();
+    s_rs_req = v;
+    s_rs_req_flag = true;
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
+const char *acq_refsub_state_name(uint8_t state)
+{
+    static const char *const names[] = { "off", "learning", "active", "no_ref", "no_mem" };
+    return state < 5 ? names[state] : "?";
+}
 
 const char *acq_mux_name(uint8_t mux)
 {

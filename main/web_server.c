@@ -117,6 +117,9 @@ void config_set_defaults(void)
     g_config.ref_rising       = 1;
     g_config.rtc              = 0;
     g_config.capture          = ACQ_CAPTURE_ISR;   /* mcpwm once proven on the bench */
+    g_config.refsub           = 0;
+    g_config.refsub_gate      = 6;
+    g_config.refsub_tc        = 300;
     static const char *const names[ACQ_NCH] = { "Z", "H" };
     for (int c = 0; c < ACQ_NCH; c++) {
         seismo_ch_cfg_t *ch = &g_config.ch[c];
@@ -152,6 +155,9 @@ static void config_sanitize(void)
     }
     if (g_config.ref > TB_REF_RTC) g_config.ref = TB_REF_NONE;
     if (g_config.capture > ACQ_CAPTURE_MCPWM) g_config.capture = ACQ_CAPTURE_ISR;
+    if (g_config.refsub > 1) g_config.refsub = 0;
+    if (g_config.refsub_gate > ACQ_REFSUB_GATE_MAX) g_config.refsub_gate = 6;
+    if (g_config.refsub_tc < ACQ_REFSUB_TC_MIN || g_config.refsub_tc > ACQ_REFSUB_TC_MAX) g_config.refsub_tc = 300;
     for (int c = 0; c < ACQ_NCH; c++) {
         seismo_ch_cfg_t *ch = &g_config.ch[c];
         ch->name[sizeof(ch->name) - 1] = '\0';
@@ -189,6 +195,11 @@ esp_err_t config_load(void)
             g_config.version = SEISMO_CONFIG_VERSION;
             /* Fields added since: an older blob may carry struct padding there. */
             if (blob.version < 2) g_config.capture = ACQ_CAPTURE_ISR;
+            if (blob.version < 3) {
+                g_config.refsub = 0;
+                g_config.refsub_gate = 6;
+                g_config.refsub_tc = 300;
+            }
             ESP_LOGW(TAG, "Config migrated from v%lu", (unsigned long)blob.version);
         } else {
             ESP_LOGW(TAG, "Config blob unusable (v%lu, %u bytes), using defaults",
@@ -238,6 +249,13 @@ void config_to_acq(const seismo_config_t *c, acq_settings_t *s)
         s->gcal[i] = c->ch[i].gcal;
         s->ocal[i] = c->ch[i].ocal;
     }
+}
+
+void config_to_refsub(const seismo_config_t *c, acq_refsub_t *r)
+{
+    r->on = c->refsub;
+    r->gate = c->refsub_gate;
+    r->tc_s = c->refsub_tc;
 }
 
 static void restart_cb(void *arg)
@@ -602,6 +620,14 @@ esp_err_t config_set_kv(seismo_config_t *c, const char *key, const char *v,
         if (m < 0) { *err = "capture: isr or mcpwm"; goto bad; }
         if (c->capture != m) *reboot = true;
         c->capture = (uint8_t)m;
+    } else if (strcmp(key, "refsub") == 0) {           /* live: no restart */
+        if (!parse_bool(v, &c->refsub)) { *err = "refsub: 0 or 1"; goto bad; }
+    } else if (strcmp(key, "refsub_tc") == 0) {
+        if (!parse_long(v, ACQ_REFSUB_TC_MIN, ACQ_REFSUB_TC_MAX, &l)) { *err = "refsub_tc: 30..3600 s"; goto bad; }
+        c->refsub_tc = (uint16_t)l;
+    } else if (strcmp(key, "refsub_gate") == 0) {
+        if (!parse_long(v, 0, ACQ_REFSUB_GATE_MAX, &l)) { *err = "refsub_gate: 0 (off) or 1..20"; goto bad; }
+        c->refsub_gate = (uint8_t)l;
     } else if (strcmp(key, "mains") == 0) {
         if (!parse_bool(v, &b)) { *err = "mains: 0 or 1"; goto bad; }
         if (mains_effective() != b) *reboot = true;
@@ -656,6 +682,9 @@ esp_err_t config_commit(const seismo_config_t *c, bool acq_changed)
         config_to_acq(&g_config, &s);
         acq_apply(&s);
     }
+    acq_refsub_t r;
+    config_to_refsub(&g_config, &r);
+    acq_set_refsub(&r);                     /* no-op when unchanged */
     return err;
 }
 
@@ -669,14 +698,16 @@ int config_export_text(char *out, size_t cap)
         "hostname=%s\nport=%u\nlogin=%u\nuser=%s\n"
         "station=%s\nnetwork=%s\n"
         "clk_src=%s\nclk_hz=%lu\nosr=%u\ndecim=%u\ntaps=%u\n"
-        "ref=%s\nref_edge=%s\nrtc=%u\ncapture=%s\nmains=%u\n",
+        "ref=%s\nref_edge=%s\nrtc=%u\ncapture=%s\nmains=%u\n"
+        "refsub=%u\nrefsub_tc=%u\nrefsub_gate=%u\n",
         SEISMO_API_VERSION, app->version,
         g_config.hostname, g_config.http_port, g_config.weblogin_enabled, g_config.username,
         g_config.station, g_config.network,
         s_clk_names[g_config.clk_src], (unsigned long)g_config.clk_hz, g_config.osr,
         g_config.decim, g_config.taps,
         timebase_ref_name((tb_ref_t)g_config.ref), g_config.ref_rising ? "rise" : "fall", g_config.rtc,
-        capture_name(g_config.capture), s_mains_stored);
+        capture_name(g_config.capture), s_mains_stored,
+        g_config.refsub, g_config.refsub_tc, g_config.refsub_gate);
     for (int c = 0; c < ACQ_NCH && n > 0 && (size_t)n < cap; c++) {
         const seismo_ch_cfg_t *ch = &g_config.ch[c];
         n += snprintf(out + n, cap - (size_t)n,
@@ -843,21 +874,24 @@ static esp_err_t api_status_handler(httpd_req_t *req)
  *   ground      EQAMP out / (amp gain x geophone V/(m/s))   (in the passband)
  * Quantities whose inputs are not set (0) come back as null. */
 
+#define ACQ_JSON_MAX 2560
+
 static esp_err_t api_acq_handler(httpd_req_t *req)
 {
     if (!web_auth_ok(req)) return ESP_OK;
     acq_status_t st;
     acq_get_status(&st);
 
-    char *buf = malloc(2048);
+    char *buf = malloc(ACQ_JSON_MAX);
     if (!buf) return send_json_err(req, "no memory");
-    int n = snprintf(buf, 2048,
+    int n = snprintf(buf, ACQ_JSON_MAX,
         "{\"ok\":true,\"api\":%d,\"running\":%s,\"adc_ok\":%s,\"clock_ok\":%s,"
         "\"adc_id\":\"0x%04X\",\"adc_status\":\"0x%04X\",\"clk_src\":\"%s\",\"clk_hz\":%lu,"
         "\"osr\":%u,\"decim\":%u,\"fs_in\":%.4f,\"fs_out\":%.4f,\"delay_ms\":%.2f,"
         "\"n_in\":%llu,\"seq\":%lu,\"crc_errors\":%lu,\"overruns\":%lu,\"stale_frames\":%lu,"
         "\"status_events\":%lu,\"restarts\":%lu,\"ring_len\":%lu,\"capture\":\"%s\","
-        "\"cap_bad\":%lu,\"cap_bad_us\":%ld,\"drdy_rate\":%.2f,\"drdy_rate_bad\":%lu,\"ch\":[",
+        "\"cap_bad\":%lu,\"cap_bad_us\":%ld,\"drdy_rate\":%.2f,\"drdy_rate_bad\":%lu,"
+        "\"refsub\":{\"state\":\"%s\",\"periods\":%lu,\"tc\":%u,\"gate\":%u},\"ch\":[",
         SEISMO_API_VERSION, st.running ? "true" : "false", st.adc_ok ? "true" : "false",
         st.clock_ok ? "true" : "false", st.adc_id, st.adc_status, s_clk_names[g_config.clk_src],
         (unsigned long)st.clk_hz_actual, g_config.osr, g_config.decim, st.fs_in, st.fs_out,
@@ -865,9 +899,11 @@ static esp_err_t api_acq_handler(httpd_req_t *req)
         (unsigned long)st.crc_errors, (unsigned long)st.overruns, (unsigned long)st.stale_frames,
         (unsigned long)st.status_events, (unsigned long)st.restarts, (unsigned long)acq_ring_len(),
         capture_name(acq_capture_mode()),
-        (unsigned long)st.cap_bad, (long)st.cap_bad_us, st.drdy_rate, (unsigned long)st.drdy_rate_bad);
+        (unsigned long)st.cap_bad, (long)st.cap_bad_us, st.drdy_rate, (unsigned long)st.drdy_rate_bad,
+        acq_refsub_state_name(st.refsub_state), (unsigned long)st.refsub_periods,
+        g_config.refsub_tc, g_config.refsub_gate);
 
-    for (int c = 0; c < ACQ_NCH && n < 1900; c++) {
+    for (int c = 0; c < ACQ_NCH && n < ACQ_JSON_MAX - 400; c++) {
         const seismo_ch_cfg_t *cc = &g_config.ch[c];
         const acq_ch_stats_t *s = &st.ch[c];
         double lsb_uv = 1.2e6 / cc->pga / 8388608.0;
@@ -878,17 +914,17 @@ static esp_err_t api_acq_handler(httpd_req_t *req)
         double dbfs = s->rms > 0 ? 20.0 * log10(s->rms * 1.41421356 / 8388607.0) : NAN;
         char a[24], b[24], d[24], e[24], name[20];
         json_escape(name, sizeof(name), cc->name);
-        n += snprintf(buf + n, 2048 - (size_t)n,
+        n += snprintf(buf + n, ACQ_JSON_MAX - (size_t)n,
             "%s{\"name\":\"%s\",\"pga\":%u,\"mean\":%.1f,\"rms\":%.2f,\"min\":%ld,\"max\":%ld,"
             "\"clips\":%lu,\"lsb_uv\":%.6f,\"rms_uv\":%s,\"amp_mv\":%s,\"vel_ums\":%s,\"dbfs\":%s,"
-            "\"mux\":\"%s\"}",
+            "\"mux\":\"%s\",\"refsub_pp\":%.1f,\"refsub_pp_uv\":%.3f}",
             c ? "," : "", name, cc->pga, s->mean, s->rms, (long)s->min, (long)s->max,
             (unsigned long)s->clips, lsb_uv, num(a, sizeof(a), rms_uv, 3),
             num(b, sizeof(b), amp_mv, 4), num(d, sizeof(d), vel, 4), num(e, sizeof(e), dbfs, 1),
-            acq_mux_name(st.mux[c]));
+            acq_mux_name(st.mux[c]), st.refsub_pp[c], st.refsub_pp[c] * lsb_uv);
     }
-    if (n < 2040) n += snprintf(buf + n, 2048 - (size_t)n, "]}");
-    esp_err_t r = (n >= 2048) ? send_json_err(req, "acq overflow")
+    if (n < ACQ_JSON_MAX - 8) n += snprintf(buf + n, ACQ_JSON_MAX - (size_t)n, "]}");
+    esp_err_t r = (n >= ACQ_JSON_MAX) ? send_json_err(req, "acq overflow")
                               : (set_json_headers(req), httpd_resp_send(req, buf, n));
     free(buf);
     return r;
@@ -1068,12 +1104,13 @@ static esp_err_t api_config_get_handler(httpd_req_t *req)
         "{\"ok\":true,\"api\":%d,\"hostname\":\"%s\",\"port\":%u,\"login\":%u,\"user\":\"%s\","
         "\"station\":\"%s\",\"network\":\"%s\",\"clk_src\":\"%s\",\"clk_hz\":%lu,\"osr\":%u,"
         "\"decim\":%u,\"taps\":%u,\"ref\":\"%s\",\"ref_edge\":\"%s\",\"rtc\":%u,\"capture\":\"%s\","
-        "\"mains\":%u,\"ch\":[",
+        "\"mains\":%u,\"refsub\":%u,\"refsub_tc\":%u,\"refsub_gate\":%u,\"ch\":[",
         SEISMO_API_VERSION, host, g_config.http_port, g_config.weblogin_enabled, user,
         g_config.station, g_config.network, s_clk_names[g_config.clk_src],
         (unsigned long)g_config.clk_hz, g_config.osr, g_config.decim, g_config.taps,
         timebase_ref_name((tb_ref_t)g_config.ref), g_config.ref_rising ? "rise" : "fall", g_config.rtc,
-        capture_name(g_config.capture), s_mains_stored);
+        capture_name(g_config.capture), s_mains_stored,
+        g_config.refsub, g_config.refsub_tc, g_config.refsub_gate);
     for (int c = 0; c < ACQ_NCH; c++) {
         const seismo_ch_cfg_t *ch = &g_config.ch[c];
         char name[20];
@@ -1100,6 +1137,7 @@ static esp_err_t api_config_post_handler(httpd_req_t *req)
     static const char *const keys[] = {
         "hostname", "port", "login", "user", "pass", "station", "network",
         "clk_src", "clk_hz", "osr", "decim", "taps", "ref", "ref_edge", "rtc", "capture", "mains",
+        "refsub", "refsub_tc", "refsub_gate",
         "ch0_name", "ch0_pga", "ch0_phase", "ch0_gcal", "ch0_ocal", "ch0_div", "ch0_amp", "ch0_sens",
         "ch1_name", "ch1_pga", "ch1_phase", "ch1_gcal", "ch1_ocal", "ch1_div", "ch1_amp", "ch1_sens",
     };
