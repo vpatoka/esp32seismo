@@ -351,8 +351,12 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         switch (id) {
             case WIFI_EVENT_STA_START:
                 if (g_wifi_mode == SEISMO_WIFI_STA) {
-                    esp_err_t err = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
-                    if (err != ESP_OK) ESP_LOGW(TAG, "Band mode auto: %s", esp_err_to_name(err));
+                    /* wifi_band: auto joins the strongest AP on either band;
+                     * 5g keeps the radio off 2.4 GHz entirely. */
+                    wifi_band_mode_t bm = g_config.wifi_band == 1 ? WIFI_BAND_MODE_2G_ONLY
+                                        : g_config.wifi_band == 2 ? WIFI_BAND_MODE_5G_ONLY : WIFI_BAND_MODE_AUTO;
+                    esp_err_t err = esp_wifi_set_band_mode(bm);
+                    if (err != ESP_OK) ESP_LOGW(TAG, "Band mode %s: %s", wifi_band_name(g_config.wifi_band), esp_err_to_name(err));
                     esp_wifi_connect();
                 }
                 break;
@@ -451,7 +455,8 @@ static void wifi_start_sta(void)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
     ESP_ERROR_CHECK(esp_wifi_start());
     esp_wifi_set_ps(WIFI_PS_NONE);
-    ESP_LOGI(TAG, "WiFi station: SSID \"%s\", 2.4 + 5 GHz, retrying until connected", g_config.wifi_ssid);
+    ESP_LOGI(TAG, "WiFi station: SSID \"%s\", %s, retrying until connected", g_config.wifi_ssid,
+             g_config.wifi_band == 1 ? "2.4 GHz only" : g_config.wifi_band == 2 ? "5 GHz only" : "2.4 + 5 GHz");
 }
 
 static void wifi_start_provisioning(void)

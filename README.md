@@ -356,7 +356,7 @@ curl --data-binary @vseismo.cfg http://vseismo/api/config/import
 | Timing | `ref`, `ref_edge`, `rtc`, `capture` |
 | Mains | `mains` (own NVS key, outside the blob, so an OTA rollback keeps the config) |
 | Station | `station`, `network` |
-| Network | `hostname`, `port`, `login`, `user`, `pass` |
+| Network | `hostname`, `port`, `login`, `user`, `pass`, `wifi_band` (`auto`, `2g`, `5g`) |
 
 ## Repository Layout
 

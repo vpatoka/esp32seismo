@@ -167,7 +167,7 @@ static int cmd_set(int argc, char **argv)
     if (argc != 3) {
         printf("usage: set <key> <value>   (quote values with spaces)\n"
                "keys:  hostname port login user pass station network clk_src clk_hz osr decim\n"
-               "       taps ref ref_edge rtc wifi_ssid wifi_pass\n"
+               "       taps ref ref_edge rtc wifi_band wifi_ssid wifi_pass\n"
                "       chN_name chN_pga chN_phase chN_gcal chN_ocal chN_div chN_amp chN_sens (N = 0, 1)\n");
         return 1;
     }

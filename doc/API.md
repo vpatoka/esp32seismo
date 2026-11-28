@@ -227,6 +227,7 @@ curl 'http://vseismo/api/wave?since=118000&max=1000&order=oldest'
 | `rtc` | 0, 1 | Reboot. Implied by `ref=rtc`: the SQW only runs once the DS323x is configured, so with `ref=rtc` the RTC is driven (and `/api/status` `rtc.enabled` is `true`) whatever this value says. |
 | `capture` | `isr` (default), `mcpwm` | Reboot. How DRDY and 1 Hz reference edges are timed. `isr`: a GPIO interrupt reads esp_timer, about 10 µs of jitter under WiFi load. `mcpwm`: one MCPWM capture timer latches both edges in hardware at 6.25 ns, kept as µs (0.3 µs rms rounding). If the capture timer can't be set up, the station falls back to `isr`; `/api/acq` `capture` shows what is in use. |
 | `mains` | 0 (default), 1 | Reboot. Mains zero-cross on GPIO3, see `/api/status: mains`. Stored in its own NVS key, not in the config blob, so firmware without it keeps its whole config on an OTA rollback. Factory reset clears it. |
+| `wifi_band` | `auto` (default), `2g`, `5g` | Reboot. Station band: `auto` scans both and joins the strongest AP for the SSID; `5g` keeps the radio off 2.4 GHz (quieter next to the analog front end); `2g` the reverse. With `5g` and no 5 GHz AP the station never connects: hold BOOT 6 s (forget WiFi), which also sets it back to `auto`. The setup portal's own AP always stays on 2.4 GHz. |
 | `refsub`, `refsub_tc`, `refsub_gate` | any | Accepted and ignored. The 1 Hz template subtraction of earlier builds was removed; the keys stay so older exported settings import |
 | `chN_name` | 1-7 characters | Immediate |
 | `chN_pga` | 1, 2, 4 .. 128 | Restarts acquisition |

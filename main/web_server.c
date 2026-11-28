@@ -98,6 +98,11 @@ static const char *capture_name(unsigned m)
  * Configuration
  * ═════════════════════════════════════════════════════════════════════════ */
 
+const char *wifi_band_name(uint8_t b)
+{
+    return b == 1 ? "2g" : b == 2 ? "5g" : "auto";
+}
+
 void config_set_defaults(void)
 {
     memset(&g_config, 0, sizeof(g_config));
@@ -117,6 +122,7 @@ void config_set_defaults(void)
     g_config.ref_rising       = 1;
     g_config.rtc              = 0;
     g_config.capture          = ACQ_CAPTURE_ISR;   /* mcpwm once proven on the bench */
+    g_config.wifi_band        = 0;           /* auto */
     static const char *const names[ACQ_NCH] = { "Z", "H" };
     for (int c = 0; c < ACQ_NCH; c++) {
         seismo_ch_cfg_t *ch = &g_config.ch[c];
@@ -152,6 +158,7 @@ static void config_sanitize(void)
     }
     if (g_config.ref > TB_REF_RTC) g_config.ref = TB_REF_NONE;
     if (g_config.capture > ACQ_CAPTURE_MCPWM) g_config.capture = ACQ_CAPTURE_ISR;
+    if (g_config.wifi_band > 2) g_config.wifi_band = 0;
     for (int c = 0; c < ACQ_NCH; c++) {
         seismo_ch_cfg_t *ch = &g_config.ch[c];
         ch->name[sizeof(ch->name) - 1] = '\0';
@@ -189,6 +196,7 @@ esp_err_t config_load(void)
             g_config.version = SEISMO_CONFIG_VERSION;
             /* Fields added since: an older blob may carry struct padding there. */
             if (blob.version < 2) g_config.capture = ACQ_CAPTURE_ISR;
+            if (blob.version < 4) g_config.wifi_band = 0;
             ESP_LOGW(TAG, "Config migrated from v%lu", (unsigned long)blob.version);
         } else {
             ESP_LOGW(TAG, "Config blob unusable (v%lu, %u bytes), using defaults",
@@ -272,6 +280,7 @@ void config_wifi_reset(void)
     memset(g_config.wifi_ssid, 0, sizeof(g_config.wifi_ssid));
     memset(g_config.wifi_password, 0, sizeof(g_config.wifi_password));
     g_config.wifi_configured = 0;
+    g_config.wifi_band = 0;              /* a 5g-only setting can't lock the station out */
     config_save();
     config_unlock();
     fault_safe_outputs();
@@ -602,6 +611,11 @@ esp_err_t config_set_kv(seismo_config_t *c, const char *key, const char *v,
         if (m < 0) { *err = "capture: isr or mcpwm"; goto bad; }
         if (c->capture != m) *reboot = true;
         c->capture = (uint8_t)m;
+    } else if (strcmp(key, "wifi_band") == 0) {
+        int wb = strcasecmp(v, "auto") == 0 ? 0 : strcasecmp(v, "2g") == 0 ? 1 : strcasecmp(v, "5g") == 0 ? 2 : -1;
+        if (wb < 0) { *err = "wifi_band: auto, 2g or 5g"; goto bad; }
+        if (c->wifi_band != wb && reboot) *reboot = true;
+        c->wifi_band = (uint8_t)wb;
     } else if (strcmp(key, "refsub") == 0 || strcmp(key, "refsub_tc") == 0 ||
                strcmp(key, "refsub_gate") == 0) {
         /* The 1 Hz template subtraction was removed: older exports still import. */
@@ -682,14 +696,14 @@ int config_export_text(char *out, size_t cap)
         "hostname=%s\nport=%u\nlogin=%u\nuser=%s\n"
         "station=%s\nnetwork=%s\n"
         "clk_src=%s\nclk_hz=%lu\nosr=%u\ndecim=%u\ntaps=%u\n"
-        "ref=%s\nref_edge=%s\nrtc=%u\ncapture=%s\nmains=%u\n",
+        "ref=%s\nref_edge=%s\nrtc=%u\ncapture=%s\nmains=%u\nwifi_band=%s\n",
         SEISMO_API_VERSION, app->version,
         g_config.hostname, g_config.http_port, g_config.weblogin_enabled, g_config.username,
         g_config.station, g_config.network,
         s_clk_names[g_config.clk_src], (unsigned long)g_config.clk_hz, g_config.osr,
         g_config.decim, g_config.taps,
         timebase_ref_name((tb_ref_t)g_config.ref), g_config.ref_rising ? "rise" : "fall", g_config.rtc,
-        capture_name(g_config.capture), s_mains_stored);
+        capture_name(g_config.capture), s_mains_stored, wifi_band_name(g_config.wifi_band));
     for (int c = 0; c < ACQ_NCH && n > 0 && (size_t)n < cap; c++) {
         const seismo_ch_cfg_t *ch = &g_config.ch[c];
         n += snprintf(out + n, cap - (size_t)n,
@@ -1084,12 +1098,12 @@ static esp_err_t api_config_get_handler(httpd_req_t *req)
         "{\"ok\":true,\"api\":%d,\"hostname\":\"%s\",\"port\":%u,\"login\":%u,\"user\":\"%s\","
         "\"station\":\"%s\",\"network\":\"%s\",\"clk_src\":\"%s\",\"clk_hz\":%lu,\"osr\":%u,"
         "\"decim\":%u,\"taps\":%u,\"ref\":\"%s\",\"ref_edge\":\"%s\",\"rtc\":%u,\"capture\":\"%s\","
-        "\"mains\":%u,\"ch\":[",
+        "\"mains\":%u,\"wifi_band\":\"%s\",\"ch\":[",
         SEISMO_API_VERSION, host, g_config.http_port, g_config.weblogin_enabled, user,
         g_config.station, g_config.network, s_clk_names[g_config.clk_src],
         (unsigned long)g_config.clk_hz, g_config.osr, g_config.decim, g_config.taps,
         timebase_ref_name((tb_ref_t)g_config.ref), g_config.ref_rising ? "rise" : "fall", g_config.rtc,
-        capture_name(g_config.capture), s_mains_stored);
+        capture_name(g_config.capture), s_mains_stored, wifi_band_name(g_config.wifi_band));
     for (int c = 0; c < ACQ_NCH; c++) {
         const seismo_ch_cfg_t *ch = &g_config.ch[c];
         char name[20];
@@ -1115,7 +1129,7 @@ static esp_err_t api_config_post_handler(httpd_req_t *req)
 
     static const char *const keys[] = {
         "hostname", "port", "login", "user", "pass", "station", "network",
-        "clk_src", "clk_hz", "osr", "decim", "taps", "ref", "ref_edge", "rtc", "capture", "mains",
+        "clk_src", "clk_hz", "osr", "decim", "taps", "ref", "ref_edge", "rtc", "capture", "mains", "wifi_band",
         "refsub", "refsub_tc", "refsub_gate",
         "ch0_name", "ch0_pga", "ch0_phase", "ch0_gcal", "ch0_ocal", "ch0_div", "ch0_amp", "ch0_sens",
         "ch1_name", "ch1_pga", "ch1_phase", "ch1_gcal", "ch1_ocal", "ch1_div", "ch1_amp", "ch1_sens",
