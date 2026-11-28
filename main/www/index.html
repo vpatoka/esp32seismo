@@ -116,7 +116,6 @@ progress{width:220px;height:10px}
   <span><i class="key" style="background:var(--ink0)"></i><span id="k0">Z</span></span>
   <span><i class="key" style="background:var(--ink1)"></i><span id="k1">H</span></span>
   <span title="An input sample inside the filter window was lost, failed its CRC, or was held while the ADC settled after a SYNC"><i class="key band" style="background:var(--warn)"></i>held input</span>
-  <span title="An input sample inside the filter window was at full scale"><i class="key band" style="background:var(--bad)"></i>clipped</span>
   <span title="A channel input was switched to a bench short or test signal inside the filter window"><i class="key band" style="background:var(--test)"></i>bench input</span>
   <label>Window <select id="win"><option>15</option><option>30</option><option selected>60</option><option>120</option></select> s</label>
   <label>Scale <select id="scale">
@@ -293,12 +292,12 @@ function drawDrum(){
       if(x2>40)g.fillText(utcStr(t),x2+4,H-6);}}
   for(var L=1;L<lanes;L++){g.strokeStyle=css('--grid2');g.beginPath();g.moveTo(0,L*lh+.5);g.lineTo(W,L*lh+.5);g.stroke();}
 
-  // Flagged samples (wave flags): amber = held input (gap, CRC, settling), red = clipped input,
-  // violet = bench input (mux short or test signal on either channel).
+  // Flagged samples (wave flags): amber = held input (gap, CRC, settling),
+  // violet = bench input (mux short or test signal on either channel). Clipping
+  // stays in the data and the readouts but gets no band.
   // Runs of the same kind merge into one band; a band is at least 2 px so one sample shows.
   var fb=S.flags,fn=Math.min(fb.length,N),fo=fb.length-fn,fi=0;
-  // 0x40 (1 Hz template subtracted) is information, not a band.
-  var kindOf=function(f){f&=0x3f;return !f?null:(f&8)?'--bad':(f&0x30)?'--test':'--warn';};
+  var kindOf=function(f){f&=0x37;return !f?null:(f&0x30)?'--test':'--warn';};
   g.globalAlpha=.22;
   while(fi<fn){var kd=kindOf(fb[fo+fi]);if(!kd){fi++;continue;}
     var fj=fi;while(fj+1<fn&&kindOf(fb[fo+fj+1])===kd)fj++;
@@ -309,8 +308,8 @@ function drawDrum(){
   var names=S.cfg?S.cfg.ch.map(function(c){return c.name;}):['Z','H'];
   for(var ch=0;ch<2;ch++){
     var b=S.buf[ch],n=Math.min(b.length,N),o=b.length-n,mean=0,cnt=0,i;
-    for(i=o;i<b.length;i++)if(!isNaN(b[i])){mean+=b[i];cnt++;}
-    mean=cnt&&$('demean').checked?mean/cnt:0;
+    if($('demean').checked){for(i=o;i<b.length;i++)if(!isNaN(b[i])){mean+=b[i];cnt++;}
+      mean=cnt?mean/cnt:0;}
     var sc=$('scale').value,amp;
     if(sc==='auto'){amp=10;for(i=o;i<b.length;i++)if(!isNaN(b[i]))amp=Math.max(amp,Math.abs(b[i]-mean));amp*=1.15;}
     else amp=+sc;
