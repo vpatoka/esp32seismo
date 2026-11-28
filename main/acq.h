@@ -30,7 +30,8 @@
 
 #define ACQ_NCH         2
 #define ACQ_RING_LEN        4096      /* output samples kept, internal RAM fallback */
-#define ACQ_RING_LEN_PSRAM  131072    /* with PSRAM: 22 min at 100 SPS, 3 MB */
+#define ACQ_RING_LEN_PSRAM  131072    /* PSRAM fallback: 22 min at 100 SPS, 3 MiB */
+#define ACQ_RING_LEN_PSRAM_LARGE 262144  /* preferred: 44 min at 100 SPS, 6 MiB */
 
 /* Limits the FIR and the task can honour. A Blackman FIR needs about
  * 14 x decim taps to keep aliases out of 0..0.4 x f_out; 255 taps cover
@@ -208,7 +209,7 @@ int acq_window_run(uint32_t *first, int *cnt, bool keep_newest, acq_run_t *run);
  */
 void acq_log_drain(void);
 
-/** @brief Output samples the ring holds (ACQ_RING_LEN_PSRAM or ACQ_RING_LEN). */
+/** @brief Output samples the ring actually holds, selected at boot. */
 uint32_t acq_ring_len(void);
 
 /**

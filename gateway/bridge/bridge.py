@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Vlad Patoka (VE3VPT)
 """vseismo bridge: station /api/wave -> miniSEED 2 -> DataLink (ringserver).
 
-The station keeps 22 minutes of output samples and serves them by seq. We
+The station keeps 22 to 44 minutes of output samples and serves them by seq. We
 pull with order=oldest, so after any outage we catch up from where we
 stopped. Each reply is one unbroken run (one epoch, one time quality), and
 t0_us + i / fs holds for every sample in it.

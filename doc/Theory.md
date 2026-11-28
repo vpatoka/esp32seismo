@@ -284,7 +284,7 @@ A flag lasts $N$ inputs after the event, exactly as long as the event influences
 
 ### 5.7 Output ring
 
-Output samples go into a ring of 131072 entries (3 MB) in PSRAM, 22 minutes at 100 SPS, or 4096 entries in internal RAM on a board without PSRAM. The ring is single-writer and lock-free. The writer fills a slot and then publishes the new head with release ordering. A reader loads the head, copies, loads the head again and drops whatever the writer may have reached meanwhile. It never returns a torn sample, and the acquisition task never waits on a slow reader.
+Output samples go into a ring in PSRAM: 262144 entries (6 MiB, 44 minutes at 100 SPS) when a contiguous block fits with 1 MiB to spare, else 131072 entries (3 MiB, 22 minutes). A board without PSRAM gets 4096 entries in internal RAM. The ring is single-writer and lock-free. The writer fills a slot and then publishes the new head with release ordering. A reader loads the head, copies, loads the head again and drops whatever the writer may have reached meanwhile. It never returns a torn sample, and the acquisition task never waits on a slow reader.
 
 No interrupt handler touches the ring. Everything an interrupt handler reads or writes (the DRDY timestamp ring, the counters, the capture state) is in internal RAM, so the handlers keep running while a flash write has the cache off.
 
@@ -612,7 +612,7 @@ The simulation found three faults before they reached hardware, all fixed in the
 | Timestamps | Sample-count model with PPS; slewed clock without | No SNTP steps or interrupt jitter in the data |
 | Edge timing | `isr` default, `mcpwm` opt-in until bench-proven | Hardware path untested; `isr` loses little once the model averages |
 | Error detection | Output CRC, STATUS on every frame, sanity counters | Faults become counters, not silent bias |
-| History | 22 min ring in PSRAM, heap allocation only | Catch-up after outages; a PSRAM fault can only touch history |
+| History | 44 min ring in PSRAM (22 min fallback), heap allocation only | Catch-up after outages; a PSRAM fault can only touch history |
 | Code placement | Firmware runs from flash, not PSRAM (no XIP) | In steady state nothing writes flash, so XIP gains little; it would make a PSRAM timing fault a crash instead of a data error |
 | Transport | Separate tasks, lock-free ring | Acquisition never waits on the network |
 

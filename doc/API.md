@@ -88,7 +88,7 @@ curl -s http://vseismo/api/status | jq .hw
  "stack_free":{"acq":2100,"timebase":1500,"httpd":4800,"tcpip":1900,"wifi":3000,"mains":0}}
 ```
 
-The top-level `heap` and `heap_min` stay as they were: internal RAM and PSRAM added together. They say little on this board, because the 3 MB output ring sits in PSRAM. Watch `hw.mem.int_*` instead.
+The top-level `heap` and `heap_min` add internal RAM and PSRAM together. Use `hw.mem.int_*` to check internal RAM headroom separately; the output ring normally takes 6 MiB or 3 MiB of PSRAM.
 
 | Field | Unit | Meaning |
 |---|---|---|
@@ -165,11 +165,11 @@ curl 'http://vseismo/api/wave?since=0&max=5'
 
 - After a restart, output starts only once the FIR history holds settled data (taps + 3 input samples), so there's no ramp up from zero.
 - Poll again with `since=<next>`. If `seq0` isn't the `next` you asked for, there's a gap.
-- The station keeps the last `ring_len` output samples (see `/api/acq`): 131072 with PSRAM, about 22 minutes at 100 SPS, or 4096 (41 s) on a board without it. Once the ring has wrapped, its oldest 512 samples are not served. The reply is streamed from the ring in small blocks, and this keeps the writer away from the samples being sent.
+- The station keeps the last `ring_len` output samples (see `/api/acq`): 262144 with 8 MiB PSRAM (about 44 minutes at 100 SPS), 131072 when only 3 MiB fits (about 22 minutes), or 4096 (41 s) on a board without PSRAM. Once the ring has wrapped, its oldest 512 samples are not served. The reply is streamed from the ring in small blocks, and this keeps the writer away from the samples being sent.
 - If a sample is overwritten while its reply is still going out (only on a connection stalled for seconds), it's sent as the previous value with flag bit 0 set.
 - One reply carries at most `max` samples. `order` picks which ones when more are waiting:
   - `order=newest` (the default): the newest `max`, cut back to the run that ends them. The rest are skipped, which suits a live display.
-  - `order=oldest`: the oldest `max` the ring still holds, in order, up to the first break. Nothing is skipped. `pending` says how many newer samples follow, so a recorder polls again at once while `pending` is above 0. After an outage it can catch up on the whole ring, up to 22 minutes at 100 SPS, in steps of `max`.
+  - `order=oldest`: the oldest `max` the ring still holds, in order, up to the first break. Nothing is skipped. `pending` says how many newer samples follow, so a recorder polls again at once while `pending` is above 0. After an outage it can catch up on the whole ring, up to 44 minutes at 100 SPS with the larger ring, in steps of `max`.
 - `pending` is the number of samples newer than the last one returned. With `order=newest` it is normally 0.
 - Any other `order` value is an error.
 
@@ -195,7 +195,7 @@ curl 'http://vseismo/api/wave?since=118000&max=1000&order=oldest'
 | `drdy_rate` | edges/s | DRDY edges counted per second over the last 1 s check, on either path. Matches `fs_in` to within a few tenths of a percent. |
 | `drdy_rate_bad` | checks | 1 s checks where `drdy_rate` was more than 5 % off `fs_in`: edges counted twice (wrong edge, glitches) or missed. Should stay 0. |
 | `edge_fixes` | passes | Reads whose DRDY edge count was corrected from the edge times. After a flash stall longer than the ADC's 2-deep FIFO, the first read gives a very narrow extra DRDY pulse (which the capture latches), and an overflowed FIFO pulses DRDY only every other period. The station keeps only edges on the sample grid and counts the periods between them, so the sample grid doesn't slip. A few per NVS page erase or OTA is normal; the held samples show in `overruns`. |
-| `ring_len` | output samples | Samples the station keeps for `/api/wave`: 131072 in PSRAM, or 4096 in internal RAM when the board has no PSRAM. Divide by `fs_out` for the history in seconds. |
+| `ring_len` | output samples | Actual capacity selected at boot for `/api/wave`: 262144 (6 MiB) or 131072 (3 MiB) in PSRAM, or 4096 in internal RAM if neither PSRAM allocation fits. Divide by `fs_out` for the nominal history in seconds (about 44 min, 22 min, or 41 s at 100 SPS). The oldest 512 samples are withheld once the ring is full to give readers time to finish. |
 
 ## /api/acq channel fields
 

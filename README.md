@@ -85,7 +85,7 @@ The infrastructure (WiFi on 2.4 and 5 GHz, captive portal, OTA with rollback, US
 - **Rate measurement** against a GPS PPS or DS3231 1 Hz edge: a least-squares fit over 300 edges, to about 0.01 ppm, with its own uncertainty
 - **Hardware edge capture** (opt-in): DRDY and the 1 Hz edge latched by an MCPWM timer, free of interrupt jitter
 - **Mains frequency** (opt-in, `mains=1`): 60 Hz zero-cross on GPIO3, timed on the same capture timer, with grid time error, dip counting and a storm breaker that keeps a noisy input away from acquisition
-- **22 minutes of history** in PSRAM, with catch-up reads for a recorder that fell behind
+- **Up to 44 minutes of history** at 100 SPS in PSRAM, with catch-up reads for a recorder that fell behind
 - **Tuning page**: live drum-recorder trace, per-channel readouts in counts, µV, mV and µm/s, a noise spectrum, settings, bench tests
 - **Bench tests** without a soldering iron: shorted inputs, test levels, offset zero, filter sync
 - **WiFi** on 2.4 and 5 GHz, IPv4 and IPv6, open setup AP with a captive portal
@@ -231,7 +231,7 @@ SQW (or PPS) switching on the 1 Hz reference input can put a small 1 Hz line, wi
 
 ### Bench Checks for Timing
 
-1. Boot log: PSRAM found and tested, `Output ring: 131072 samples (3072 KB) in PSRAM`.
+1. Boot log: PSRAM found and tested, `Output ring: 262144 samples (6144 KB) in PSRAM` or `Output ring: 131072 samples (3072 KB) in PSRAM`. Verify the selected capacity in `/api/acq` (`ring_len`).
 2. ADC: STATUS DRDY bits set on new data, `stale_frames` and `overruns` at 0 in steady state, `drdy_rate` within a few tenths of a percent of `fs_in`.
 3. With GPS PPS and `capture=isr`: `time.quality` reaches `pps` after 10 edges. Note `ref.rate_sigma_ppm`.
 4. With `capture=mcpwm`: the boot log confirms both capture channels, `cap_bad` and `drdy_rate_bad` stay at 0, `overruns` stays flat across a settings save, and `rate_sigma_ppm` drops by more than ten times. Then `mcpwm` can become the default.
@@ -254,7 +254,7 @@ C only, native IDF APIs, no Arduino, no managed components.
 
 - **One owner per peripheral:** acquisition owns SPI, timebase owns I2C.
 - **ISRs only timestamp, count and notify,** from IRAM, and keep running through flash writes. Every DRDY edge is counted, so a sample read late or failing its CRC is held and flagged rather than dropped, and the sample count stays on the true grid.
-- **Lock-free output ring** in PSRAM (131072 samples, 4096 in internal RAM without PSRAM): the acquisition task never waits on an HTTP reader.
+- **Lock-free output ring:** the acquisition task never waits on an HTTP reader. At boot, try 262144 samples (6 MiB) when there is a contiguous PSRAM block and at least 1 MiB of PSRAM to spare. Fall back to 131072 samples (3 MiB, about 22 minutes at 100 SPS), then 4096 samples in internal RAM. History is lost on reboot.
 - **Acquisition above WiFi, and no console I/O on the sample path.** The ADC FIFO holds two conversions (2 ms at 1000 SPS). The task runs above the WiFi driver, and its log lines go through a small ring that the timebase task prints.
 - **No flash writes while sampling, except on request.** A flash write turns the cache off and stops every task, so conversions past the FIFO's two are lost. WiFi keeps its config in RAM (credentials come from our own config blob), and lwIP doesn't store the DHCP lease. Config saves and OTA still write flash, and the samples they cost show up as gap-flagged output. PHY calibration is written only when the stored copy is missing or stale.
 - **Settings changes** restart acquisition in place, with no reboot.

@@ -28,7 +28,7 @@ station 192.168.1.50 ──HTTP pull──► bridge ──DataLink──► rin
 
 ## How the data stays complete
 
-- The station keeps 22 minutes of samples. The bridge persists, per channel, the first seq not yet in an acknowledged record (`data/bridge/state.json`). After a restart it fetches from there and drops what was already sent: nothing is lost and nothing is duplicated, provided it's back within 22 minutes.
+- The station keeps 44 minutes of samples (22 on a board where the larger ring doesn't fit, see `ring_len` in `/api/acq`). The bridge persists, per channel, the first seq not yet in an acknowledged record (`data/bridge/state.json`). After a restart it fetches from there and drops what was already sent: nothing is lost and nothing is duplicated, provided it's back within that window.
 - A station reboot shows as a new `boot` id. The bridge sends what it holds and starts again from seq 0.
 - Samples that left the station's ring before the bridge read them are counted in `vseismo_gap_samples_total`. miniSEED readers see the gap as a gap.
 - If ringserver is down, packed records wait in memory and the cursor doesn't move. The 512 MB ring holds about three weeks: a SeedLink client that was cut off (a public collector in gateway mode, slink2dali in relay mode) resumes from where it stopped.
@@ -141,7 +141,7 @@ Run the `docker compose` lines from `gateway/`. When several rows match, `docker
 
 `up -d` only recreates containers whose image or compose settings changed. `ring.conf` is a bind mount, so compose doesn't see edits to it: restart ringserver yourself. A changed `RingSize` makes it rebuild the ring and carry over the packets that fit.
 
-Short restarts lose nothing. On SIGTERM the bridge flushes its open records (30 s grace), and on start it resumes from its saved seq, while the station keeps about 22 minutes of samples. While ringserver restarts, the bridge holds its records and retries; SeedLink clients reconnect by themselves.
+Short restarts lose nothing. On SIGTERM the bridge flushes its open records (30 s grace), and on start it resumes from its saved seq, while the station keeps 22 to 44 minutes of samples. While ringserver restarts, the bridge holds its records and retries; SeedLink clients reconnect by themselves.
 
 After an update:
 

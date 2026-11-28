@@ -1233,17 +1233,29 @@ static void acq_task(void *arg)
 
 esp_err_t acq_start(const acq_settings_t *s, acq_capture_t capture)
 {
-    /* PSRAM when the build has it, else the old internal-RAM size. */
-    s_ring_len = ACQ_RING_LEN_PSRAM;
-    s_ring = heap_caps_calloc(s_ring_len, sizeof(acq_sample_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* Try the larger ring only with a contiguous block and 1 MiB of
+     * PSRAM to spare. Keep the former capacities as fallbacks. */
+    const uint32_t psram_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    const size_t reserve = 1024U * 1024U;
+    const size_t large_bytes = ACQ_RING_LEN_PSRAM_LARGE * sizeof(*s_ring);
+    s_ring_len = ACQ_RING_LEN_PSRAM_LARGE;
+    s_ring = NULL;
+    if (heap_caps_get_free_size(psram_caps) >= large_bytes + reserve &&
+        heap_caps_get_largest_free_block(psram_caps) >= large_bytes) {
+        s_ring = heap_caps_calloc(s_ring_len, sizeof(*s_ring), psram_caps);
+    }
+    if (!s_ring) {
+        s_ring_len = ACQ_RING_LEN_PSRAM;
+        s_ring = heap_caps_calloc(s_ring_len, sizeof(*s_ring), psram_caps);
+    }
     if (!s_ring) {
         s_ring_len = ACQ_RING_LEN;
-        s_ring = heap_caps_calloc(s_ring_len, sizeof(acq_sample_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        s_ring = heap_caps_calloc(s_ring_len, sizeof(*s_ring), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
     if (!s_ring) return ESP_ERR_NO_MEM;
     ESP_LOGI(TAG, "Output ring: %lu samples (%lu KB) in %s", (unsigned long)s_ring_len,
-             (unsigned long)(s_ring_len * sizeof(acq_sample_t) / 1024),
-             s_ring_len == ACQ_RING_LEN_PSRAM ? "PSRAM" : "internal RAM");
+             (unsigned long)(s_ring_len * sizeof(*s_ring) / 1024),
+             s_ring_len == ACQ_RING_LEN ? "internal RAM" : "PSRAM");
     s_set = *s;
     esp_err_t err = ads_bus_init();
     if (err != ESP_OK) {
