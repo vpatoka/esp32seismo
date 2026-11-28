@@ -100,8 +100,9 @@ class Build(unittest.TestCase):
             if st.decimation_factor is not None:
                 self.assertEqual(st.decimation_delay, st.decimation_correction)
                 total += st.decimation_delay
-        self.assertAlmostEqual(total, 0.1015, places=6)    # matches the firmware's group delay
-        self.assertAlmostEqual(report[0][3], 0.1015, places=6)
+        # matches the firmware: sinc3 + sinc1 at OSR 4096 (749.634 us) plus 100 ms of FIR
+        self.assertAlmostEqual(total, 0.100749634, places=8)
+        self.assertAlmostEqual(report[0][3], 0.100749634, places=8)
 
     def test_rates_follow_the_clock(self):
         inv, _ = mk.build(CFG, ACQ, site(), created="2026-01-01")

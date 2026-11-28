@@ -66,7 +66,17 @@
 /* sinc3 decimator: symmetric impulse response 3 x OSR modulator clocks long,
  * so the output lags the input by 1.5 data periods; the first 3 periods
  * after a SYNC or a reset are not settled. Confirm the latency on the bench. */
-#define ADS_SINC3_DELAY_PERIODS 1.5
+/* Group delay of the ADC's own filter, in output (data-rate) periods.
+ * SBAS853A 8.3.7.1.2: sinc3 at the OSR up to 1024; from 2048 up, sinc3 at
+ * 1024 followed by a sinc1 of OSR / 1024. In modulator clocks that is
+ * 3 (N3 - 1) / 2 plus N3 (N1 - 1) / 2, over an output period of OSR clocks:
+ * 1.4985 periods at OSR 1024, 0.7496 (749.6 us at 8.192 MHz) at OSR 4096. */
+static inline double ads_filter_delay_periods(unsigned osr)
+{
+    double n3 = osr < 1024 ? (double)osr : 1024.0;
+    double n1 = (double)osr / n3;
+    return (1.5 * (n3 - 1.0) + n3 * (n1 - 1.0) / 2.0) / (double)osr;
+}
 #define ADS_SINC3_SETTLE        3
 
 /* Data FIFO depth per channel ("Collecting Data for the First Time or After

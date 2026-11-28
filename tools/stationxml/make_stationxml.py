@@ -40,7 +40,14 @@ from obspy.core.inventory.util import Comment
 
 ADC_VREF = 1.2              # ADS131M02 internal reference, volts
 ADC_FS_COUNTS = 2 ** 23     # 24-bit two's complement
-SINC3_DELAY_PERIODS = 1.5   # ADS131M02 sinc3 group delay, in output periods
+def adc_filter_delay_periods(osr):
+    """ADS131M02 filter group delay in output periods, as the firmware uses it.
+
+    SBAS853A 8.3.7.1.2: sinc3 at the OSR up to 1024; from 2048 up, sinc3 at
+    1024 followed by a sinc1 of OSR / 1024. 0.7496 periods at OSR 4096."""
+    n3 = min(osr, 1024)
+    n1 = osr / n3
+    return (1.5 * (n3 - 1) + n3 * (n1 - 1) / 2.0) / osr
 FIR_MAX = 255
 
 
@@ -241,7 +248,7 @@ def channel_response(cfg_ch, cfg, acq, site, draft):
         decimation_input_sample_rate=fmod, decimation_factor=1,
         decimation_offset=0, decimation_delay=0.0, decimation_correction=0.0))
 
-    sinc_delay = SINC3_DELAY_PERIODS / fs_in
+    sinc_delay = adc_filter_delay_periods(int(cfg["osr"])) / fs_in
     stages.append(CoefficientsTypeResponseStage(
         stage_sequence_number=5, name="sinc3",
         stage_gain=1.0, stage_gain_frequency=fn,

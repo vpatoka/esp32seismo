@@ -1066,7 +1066,7 @@ static bool reconfigure(void)
     int decim = s_set.decim ? s_set.decim : 1;
     fir_design(s_set.taps, decim);
     double fs_in = (double)clk / 2.0 / s_set.osr;
-    s_gd_smp = (s_taps - 1) / 2.0 + ADS_SINC3_DELAY_PERIODS;
+    s_gd_smp = (s_taps - 1) / 2.0 + ads_filter_delay_periods(s_set.osr);
     double gd = s_gd_smp / fs_in;
 
     memset(s_hold, 0, sizeof(s_hold));
