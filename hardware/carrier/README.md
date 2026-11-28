@@ -362,13 +362,14 @@ Carrier P1 gets its own pair from the Mean Well's second +V/−V terminals. Not 
 
 1. **Bare board, no modules.** U1, U2 and Y1 fitted. Apply 24 V from a bench supply on P1, then check:
    - TP1 = 24 V (the Mean Well's trim when it's wired, no diode drop in front of P1), TP2 = 5 V, TP4 = 3.3 V, LED1 on, nothing warm.
+   - Read D1's marking before power: it must be a P6KE33A (or P6KE30A), band toward +VIN. The prototype had a P6KE18 fitted by mistake: it sat in breakdown at 21.4 V, and F1 let D1 and D3 run very hot while the board still worked.
    - Reverse the plug once: nothing should happen.
 2. **JP1 on 1-2.** Scope TP6 for 8.192 MHz with a clean edge.
 3. **DevKit in, USB only, carrier unpowered.**
    - The ESP boots normally (strapping is untouched).
    - TP2 stays near 0 V (no back-feed through D2).
 4. **Carrier powered with the DevKit in.** TP3 = 3.3 V.
-5. **ZS-042 on J2, JP2 on 1-2.** With `rtc 1` and `ref rtc` set, the console shows the DS3231 and 1 Hz edges.
+5. **ZS-042 on J2, JP2 on 1-2, R44 empty.** With `rtc 1` and `ref rtc` set, the console shows the DS3231 and 1 Hz edges. Check the coin cell too: a cell that doesn't hold shows as "SNTP sync #1 (clock was unset)" and fault 0x0200 at every power-up.
 6. **Click in.**
    - Click unmodified, `clk_src=ltc6903`: the console shows "ADC ok, ID 0x22xx". JP1 has no effect yet.
    - Then do the Click clock mod: cut the trace, wire LTC6903 pin 6 to SCL and ADS131M02 pin 17 to SDA.
