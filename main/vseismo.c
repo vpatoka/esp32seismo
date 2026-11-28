@@ -656,9 +656,6 @@ void app_main(void)
     acq_settings_t as;
     config_to_acq(&g_config, &as);
     if (acq_start(&as, (acq_capture_t)g_config.capture) != ESP_OK) fault_raise(FAULT_INIT_TASK);
-    acq_refsub_t rs;
-    config_to_refsub(&g_config, &rs);
-    acq_set_refsub(&rs);
 
     /* The SQW only runs once the DS323x is configured (power-on CTRL has
      * INTCN set), so an SQW reference implies the RTC. The stored setting

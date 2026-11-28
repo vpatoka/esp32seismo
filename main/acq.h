@@ -47,26 +47,6 @@
 #define ACQ_F_TEST0     0x10      /* CH0 input mux off the amplifier (bench short or test signal) */
 #define ACQ_F_TEST1     0x20      /* CH1 likewise */
 #define ACQ_F_TEST(c)   (ACQ_F_TEST0 << (c))
-#define ACQ_F_REFSUB    0x40      /* 1 Hz reference template subtracted (information, not a fault) */
-
-/* 1 Hz reference template subtraction: live settings, no restart. */
-#define ACQ_REFSUB_TC_MIN    30
-#define ACQ_REFSUB_TC_MAX    3600
-#define ACQ_REFSUB_GATE_MAX  20
-
-typedef struct {
-    uint8_t  on;
-    uint8_t  gate;        /* learn only samples within gate x residual rms; 0 = no gate */
-    uint16_t tc_s;        /* template time constant, seconds */
-} acq_refsub_t;
-
-typedef enum {
-    ACQ_REFSUB_OFF = 0,
-    ACQ_REFSUB_LEARNING,  /* fewer than 10 periods learned: not subtracting yet */
-    ACQ_REFSUB_ACTIVE,
-    ACQ_REFSUB_NO_REF,    /* no reference edge for 3 s: template frozen, not subtracting */
-    ACQ_REFSUB_NO_MEM,
-} acq_refsub_state_t;
 
 /* How DRDY and 1 Hz reference edges get their time. Chosen at boot. */
 typedef enum {
@@ -124,9 +104,6 @@ typedef struct {
     uint32_t restarts;
     uint8_t  mux[ACQ_NCH];    /* ads_mux_t in effect: 0 = amplifier; a restart sets it back */
     acq_ch_stats_t ch[ACQ_NCH];   /* last full 1 s window of output samples */
-    uint8_t  refsub_state;    /* acq_refsub_state_t */
-    uint32_t refsub_periods;  /* reference periods learned since the template was reset */
-    double   refsub_pp[ACQ_NCH];  /* template peak to peak, counts, updated once a second */
 } acq_status_t;
 
 typedef struct {
@@ -164,18 +141,6 @@ acq_capture_t acq_capture_mode(void);
  * @return ESP_ERR_NOT_SUPPORTED when capture is not in use
  */
 esp_err_t acq_capture_add(int gpio, bool rising, void (*on_edge)(int64_t t_us));
-
-/**
- * @brief The latest 1 Hz reference edge, esp_timer microseconds. ISR context:
- *        called by the timebase after its glitch gate.
- */
-void acq_ref_edge(int64_t t_us);
-
-/** @brief 1 Hz template subtraction settings. Live: no acquisition restart. */
-void acq_set_refsub(const acq_refsub_t *r);
-
-/** @brief Name of an acq_refsub_state_t value. */
-const char *acq_refsub_state_name(uint8_t state);
 
 /** @brief Apply new settings: the task reconfigures itself and restarts. */
 void acq_apply(const acq_settings_t *s);

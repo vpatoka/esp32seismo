@@ -171,7 +171,6 @@ static void IRAM_ATTR ref_edge(int64_t t)
     const int64_t last = s_edge_t;
     if (last && t - last < REF_MIN_GAP_US) return;
     s_edge_t = t;
-    acq_ref_edge(t);                    /* phase for the 1 Hz template */
     BaseType_t woken = pdFALSE;
     if (s_task) vTaskNotifyGiveFromISR(s_task, &woken);
     portYIELD_FROM_ISR(woken);
