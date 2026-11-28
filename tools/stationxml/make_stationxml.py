@@ -79,8 +79,14 @@ def fir_coefficients(taps, decim):
         w = 0.42 - 0.5 * math.cos(2.0 * math.pi * n / m) + 0.08 * math.cos(4.0 * math.pi * n / m)
         h.append(sinc * w)
     s = sum(h)
-    # The firmware rounds to Q30; keep the same values so the file matches it.
-    return [round(v / s * (1 << 30)) / (1 << 30) for v in h]
+    # The firmware's Q30 taps: one half rounded and mirrored, centre set so
+    # the sum is exactly 2^30. Same values here, so the file matches it.
+    half = m // 2
+    q = [0] * taps
+    for n in range(half):
+        q[n] = q[m - n] = int(math.floor(h[n] / s * (1 << 30) + 0.5)) if h[n] >= 0 else -int(math.floor(-h[n] / s * (1 << 30) + 0.5))
+    q[half] = (1 << 30) - sum(q)
+    return [v / (1 << 30) for v in q]
 
 
 # ── Analog stages as poles and zeros (rad/s) ───────────────────────────────

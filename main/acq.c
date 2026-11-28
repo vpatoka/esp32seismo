@@ -491,7 +491,7 @@ static void fir_design(int taps, int decim)
 
     static double h[FIR_MAX];
     const double fc = 0.4 / decim;        /* cycles per input sample */
-    const int m = taps - 1;
+    const int m = taps - 1, half = m / 2;
     double sum = 0;
     for (int n = 0; n < taps; n++) {
         double x = n - m / 2.0;
@@ -500,17 +500,31 @@ static void fir_design(int taps, int decim)
         h[n] = sinc * w;
         sum += h[n];
     }
-    for (int n = 0; n < taps; n++) s_coef[n] = (int32_t)lround(h[n] / sum * (double)(1 << 30));
+    /* Quantize one half and mirror it, so the taps are exactly symmetric
+     * (fir_out() folds them); then set the centre so the sum is exactly
+     * 2^30: unity DC gain, not 2^30 minus a few rounding steps. */
+    int64_t qsum = 0;
+    for (int n = 0; n < half; n++) {
+        s_coef[n] = s_coef[m - n] = (int32_t)lround(h[n] / sum * (double)(1 << 30));
+        qsum += 2 * (int64_t)s_coef[n];
+    }
+    s_coef[half] = (int32_t)((1LL << 30) - qsum);
 }
 
+/* Symmetric taps: pair the newest with the oldest and so on inward, one
+ * multiply per pair. Same sum as the direct form, so bit-identical. */
 static inline int32_t fir_out(int c)
 {
+    const int32_t *x = s_hist[c];
     int64_t acc = 0;
-    int idx = s_hpos;                      /* newest sample sits at s_hpos - 1 */
-    for (int k = 0; k < s_taps; k++) {
-        idx = idx ? idx - 1 : s_taps - 1;
-        acc += (int64_t)s_coef[k] * s_hist[c][idx];
+    int a = s_hpos ? s_hpos - 1 : s_taps - 1;   /* newest */
+    int b = s_hpos;                             /* oldest: the buffer is full */
+    for (int k = 0; k < s_taps / 2; k++) {
+        acc += (int64_t)s_coef[k] * ((int64_t)x[a] + x[b]);
+        a = a ? a - 1 : s_taps - 1;
+        b = b + 1 == s_taps ? 0 : b + 1;
     }
+    acc += (int64_t)s_coef[s_taps / 2] * x[a];  /* a == b: the centre */
     return (int32_t)((acc + (1LL << 29)) >> 30);
 }
 
