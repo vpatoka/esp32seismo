@@ -73,7 +73,7 @@
 #define LTC6903_SPI_HZ          (1 * 1000 * 1000)
 
 /* ── 1 Hz timing reference: GPS PPS or DS3231 SQW (open drain) ────────── */
-#define REF_1HZ_GPIO            GPIO_NUM_23   /* internal pull-up on; add 4.7k for SQW */
+#define REF_1HZ_GPIO            GPIO_NUM_23   /* no internal pull-up: SQW needs the RTC module's own 4.7k */
 
 /* ── Mains zero-cross (optional, setting "mains"): carrier P8-2 ────────── */
 #define MAINS_ZC_GPIO           GPIO_NUM_3    /* MTDI strap: SDIO edge only, free */

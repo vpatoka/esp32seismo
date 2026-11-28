@@ -996,7 +996,7 @@ esp_err_t timebase_init(tb_ref_t ref, bool rising, bool use_rtc, i2c_master_bus_
             const gpio_config_t io = {
                 .pin_bit_mask = 1ULL << REF_1HZ_GPIO,
                 .mode = GPIO_MODE_INPUT,
-                .pull_up_en = GPIO_PULLUP_ENABLE,   /* SQW is open drain; GPS PPS ignores it */
+                .pull_up_en = GPIO_PULLUP_DISABLE,  /* the RTC module pulls SQW up; see acq_capture_add() */
                 .pull_down_en = GPIO_PULLDOWN_DISABLE,
                 .intr_type = rising ? GPIO_INTR_POSEDGE : GPIO_INTR_NEGEDGE,
             };

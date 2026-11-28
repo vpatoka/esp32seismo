@@ -107,7 +107,7 @@ Screw terminals are Phoenix MKDS 1,5 at 5.08 mm. Module sockets and jumper heade
 | J1-14 | 5V | DK_5V | from +5V through D2 |
 | J1-15, J3-1/12/15 | GND | GND | |
 | J3-4 | GPIO24 | G24_CS2 | R16 → Click PWM (LTC6903 SEN) |
-| J3-5 | GPIO23 | G23_REF | JP2-2, R44 pull-up |
+| J3-5 | GPIO23 | G23_REF | JP2-2, R44 pull-up (DNP) |
 | J3-8 | GPIO4 | I2C_SDA | J2-4 |
 | J3-9 | GPIO5 | I2C_SCL | J2-3 |
 | J1-2, J1-12/13, J3-2/3, J3-7, J3-11, J3-13/14 | RST, GPIO26/25, UART0, GPIO27, GPIO28, USB | not routed | DevKit's own buttons, LED and USB ports |
@@ -213,7 +213,8 @@ MPNs carried over from the Nixie carrier BOM are marked "as Nixie". The rest are
 | R13, R15, R16 | 3 | 330 Ω 1/4 W (CS, SYNC/RESET, CS2: not 0 Ω, see the design notes) | to choose |
 | R30, R34 (DNP) | 2 | 10 Ω 1/4 W, fit only if hum | to choose |
 | R1 | 1 | 2.2k 1/4 W | CF14JT2K20 (as Nixie) |
-| R31, R44 | 2 | 10k 1/4 W | CF14JT10K0 (as Nixie) |
+| R31 | 1 | 10k 1/4 W | CF14JT10K0 (as Nixie) |
+| R44 (DNP) | 1 | 10k 1/4 W, leave empty: the RTC module pulls SQW up | CF14JT10K0 (as Nixie) |
 | R42 | 1 | 1k 1/4 W | CF14JT1K00 (as Nixie) |
 | R40, R41 (DNP) | 2 | 4.7k 1/4 W | CF14JT4K70 (as Nixie) |
 | R43 (DNP) | 1 | 2.2k 1/4 W | CF14JT2K20 (as Nixie) |
@@ -259,7 +260,7 @@ PCB: JLCPCB or PCBWay, 2 layers, 130 × 90 mm, 1.6 mm, 1 oz, HASL.
   - On an unmodified Click, J5-5 and J5-6 go nowhere and JP1 does nothing: the stock trace still feeds CLKIN, so use `clk_src=ltc6903`.
   - Each source has its series resistor at its own driving end. The LTC6903 path has none on the carrier; a 33 Ω in the Click bodge wire at LTC6903 pin 6 is optional.
   - In `ext` and `ledc` the LTC6903 output sits on the pin next to CLKIN. The firmware powers it down (CNF = 11, `ltc6903_power_down()` in `main/ads131m0x.c`) whenever `clk_src` isn't `ltc6903`. Route a GND trace between J5-5 and J5-6 out to JP1.
-- **1 Hz reference.** JP2 picks the DS3231 SQW or the GPS PPS. R44 is the pull-up the open-drain SQW needs. R42 protects GPIO23 from a 5 V PPS, and R43 (DNP) turns it into a 1k/2.2k divider if the GPS drives a 5 V PPS.
+- **1 Hz reference.** JP2 picks the DS3231 SQW or the GPS PPS. Leave R44 empty, and the firmware keeps GPIO23's internal pull-up off: the RTC module's own 4.7k pulls SQW up, and a GPS PPS is push-pull. On the assembled station, with Larry's board unpowered, the internal pull-up current that SQW switched put a 1 Hz square wave of about 25 to 40 µV p-p (referred to Larry's output) into the channels. A bare DS3231 without module pull-ups would need R44 back. R42 protects GPIO23 from a 5 V PPS, and R43 (DNP) turns it into a 1k/2.2k divider if the GPS drives a 5 V PPS.
 - **ZS-042.** It has 4.7k pull-ups on SCL, SDA and SQW, so R40/R41 stay DNP. Its charge circuit (200 Ω and a diode from VCC) is meant for an LIR2032. With a plain CR2032, remove the diode.
 - **Power, from the Mean Well's second pair.** P1 sees the supply voltage directly, 21.4 to 24 V, with no diode drop in front. The carrier load is on its own pair, so the amplifier's LM7812 and LM2574 (and the C90 they share) don't see the WiFi load steps at all.
   - Not from the LM7812 output: its WiFi steps and the buck's input ripple would land on the LT1007 rail, it would add about 0.9 W average to U30, and the carrier would draw about 2.1 W from the supply instead of about 1.24 W.

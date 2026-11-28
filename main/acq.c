@@ -338,7 +338,11 @@ esp_err_t acq_capture_add(int gpio, bool rising, void (*on_edge)(int64_t t_us))
     mcpwm_cap_channel_handle_t ch;
     esp_err_t err = mcpwm_new_capture_channel(s_cap_timer, &cc, &ch);
     if (err != ESP_OK) return err;
-    gpio_pullup_en(gpio);
+    /* No internal pull-up on the 1 Hz reference. Its current, switched by SQW,
+     * put a 1 Hz square wave into the analog channels. The RTC module's own
+     * 4.7k pulls SQW up, and a GPS PPS is push-pull. */
+    if (gpio == REF_1HZ_GPIO) gpio_pullup_dis(gpio);
+    else gpio_pullup_en(gpio);
     const mcpwm_capture_event_callbacks_t cbs = { .on_cap = ref_cap_cb };
     if ((err = mcpwm_capture_channel_register_event_callbacks(ch, &cbs, (void *)on_edge)) != ESP_OK) return err;
     return mcpwm_capture_channel_enable(ch);
