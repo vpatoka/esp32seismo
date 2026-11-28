@@ -890,7 +890,7 @@ static esp_err_t api_acq_handler(httpd_req_t *req)
         "\"osr\":%u,\"decim\":%u,\"fs_in\":%.4f,\"fs_out\":%.4f,\"delay_ms\":%.2f,"
         "\"n_in\":%llu,\"seq\":%lu,\"crc_errors\":%lu,\"overruns\":%lu,\"stale_frames\":%lu,"
         "\"status_events\":%lu,\"restarts\":%lu,\"ring_len\":%lu,\"capture\":\"%s\","
-        "\"cap_bad\":%lu,\"cap_bad_us\":%ld,\"drdy_rate\":%.2f,\"drdy_rate_bad\":%lu,"
+        "\"cap_bad\":%lu,\"cap_bad_us\":%ld,\"drdy_rate\":%.2f,\"drdy_rate_bad\":%lu,\"edge_fixes\":%lu,"
         "\"refsub\":{\"state\":\"%s\",\"periods\":%lu,\"tc\":%u,\"gate\":%u},\"ch\":[",
         SEISMO_API_VERSION, st.running ? "true" : "false", st.adc_ok ? "true" : "false",
         st.clock_ok ? "true" : "false", st.adc_id, st.adc_status, s_clk_names[g_config.clk_src],
@@ -900,6 +900,7 @@ static esp_err_t api_acq_handler(httpd_req_t *req)
         (unsigned long)st.status_events, (unsigned long)st.restarts, (unsigned long)acq_ring_len(),
         capture_name(acq_capture_mode()),
         (unsigned long)st.cap_bad, (long)st.cap_bad_us, st.drdy_rate, (unsigned long)st.drdy_rate_bad,
+        (unsigned long)st.edge_fixes,
         acq_refsub_state_name(st.refsub_state), (unsigned long)st.refsub_periods,
         g_config.refsub_tc, g_config.refsub_gate);
 

@@ -120,6 +120,7 @@ typedef struct {
     int32_t  cap_bad_us;      /* the last one's distance from the ISR time, us */
     double   drdy_rate;       /* DRDY edges per esp_timer second, last 1 s check */
     uint32_t drdy_rate_bad;   /* 1 s checks off nominal by more than ACQ_RATE_TOL */
+    uint32_t edge_fixes;      /* passes whose DRDY edge count was corrected from the edge times */
     uint32_t restarts;
     uint8_t  mux[ACQ_NCH];    /* ads_mux_t in effect: 0 = amplifier; a restart sets it back */
     acq_ch_stats_t ch[ACQ_NCH];   /* last full 1 s window of output samples */

@@ -74,6 +74,8 @@ static const char *TAG = "ACQ";
 #define RETRY_US          5000000     /* 5 s between ADC probes */
 #define NO_DRDY_US        100000      /* DRDY silent this long: clock or power gone */
 #define DRDY_TS_LEN       16          /* DRDY timestamp ring, power of two */
+#define EDGE_FIX_MAX_US   500000      /* edge-count correction only across a stall this short */
+#define EDGE_GRID_TOL     0.25        /* an edge within this many periods of the grid is a conversion */
 #define SYNC_GUARD_FRAMES 8           /* F_RESYNC expected this soon after our own SYNC */
 #define BITS_PROBE_FRAMES 64
 
@@ -92,6 +94,7 @@ static TaskHandle_t s_task;
 static volatile uint32_t s_drdy_cnt;                /* written by the ISR only */
 static volatile int64_t  s_drdy_ts[DRDY_TS_LEN];
 static uint32_t s_seen;                             /* DRDY count already accounted for */
+static int64_t  s_prev_edge_t;                      /* time of the newest edge consumed, 0 = none yet */
 static volatile bool     s_paused;
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;   /* status, position */
@@ -1093,27 +1096,67 @@ static bool service_drdy(void)
     uint32_t avail = cnt - s_seen;
     s_seen = cnt;
 
-    uint32_t first = 0;
-    if (valid > avail) {                       /* backlog from before the last resume */
-        first = valid - avail;
-        s_st.stale_frames += first;
-        valid = avail;
+    /* Edges that are not conversions, or conversions without an edge.
+     * Reading the first frame after a pause (FIFO full, a flash stall) gives
+     * a very narrow extra DRDY pulse in level mode, which the capture latches
+     * as a conversion; and with the FIFO full the ADC pulses DRDY only every
+     * other period (SBAS853A 8.5.1.9.1 and the troubleshooting table). Either
+     * way the count slips by a sample. Conversion edges sit on the sample
+     * grid, the extra pulse does not: count the periods from the newest
+     * on-grid edge to the last one we consumed. Only across a short stall: a
+     * longer silence is a stopped clock, which the epoch logic handles. */
+    uint32_t total = avail;
+    bool regrid = false;
+    int64_t t_new = 0;
+    if (avail) {
+        uint32_t look = avail < DRDY_TS_LEN ? avail : DRDY_TS_LEN;
+        t_new = s_drdy_ts[(cnt - 1) & (DRDY_TS_LEN - 1)];
+        if (s_prev_edge_t && s_st.fs_in > 0) {
+            for (uint32_t i = 0; i < look; i++) {
+                int64_t t = s_drdy_ts[(cnt - 1 - i) & (DRDY_TS_LEN - 1)];
+                int64_t span = t - s_prev_edge_t;
+                if (span <= 0 || span >= EDGE_FIX_MAX_US) break;
+                double x = (double)span * s_st.fs_in / 1e6;
+                int64_t per = llround(x);
+                if (per >= 1 && fabs(x - (double)per) < EDGE_GRID_TOL) {
+                    if ((uint32_t)per != avail) {
+                        s_st.edge_fixes++;
+                        total = (uint32_t)per;
+                        regrid = true;
+                    }
+                    t_new = t;
+                    break;
+                }
+            }
+        }
+        s_prev_edge_t = t_new;
     }
-    uint32_t lost = avail - valid;
+
+    uint32_t first = 0;
+    if (valid > total) {                       /* backlog from before the last resume */
+        first = valid - total;
+        s_st.stale_frames += first;
+        valid = total;
+    }
+    uint32_t lost = total - valid;
     if (lost) {
         s_st.overruns += lost;
         if (lost > 2u * (uint32_t)s_taps + 16u) {
             big_gap(lost);
         } else {
             for (uint32_t i = 0; i < lost; i++) {
-                uint32_t idx = cnt - avail + i;
-                push_input(NULL, drdy_time(idx, cnt), ACQ_F_GAP);
+                /* After a regrid the ring has no time for every period:
+                 * step back from the newest on-grid edge instead. */
+                int64_t t = regrid ? t_new - (int64_t)(total - 1 - i) * s_period_us
+                                   : drdy_time(cnt - avail + i, cnt);
+                push_input(NULL, t, ACQ_F_GAP);
             }
         }
     }
     for (uint32_t j = 0; j < valid; j++) {
-        uint32_t idx = cnt - valid + j;
-        push_input(raw[first + j], drdy_time(idx, cnt), ev[first + j]);
+        int64_t t = regrid ? t_new - (int64_t)(valid - 1 - j) * s_period_us
+                           : drdy_time(cnt - valid + j, cnt);
+        push_input(raw[first + j], t, ev[first + j]);
     }
     return true;
 }
@@ -1170,6 +1213,7 @@ static void resume_stream(void)
     }
     ulTaskNotifyTake(pdTRUE, 0);
     s_seen = s_drdy_cnt;
+    s_prev_edge_t = 0;                  /* the first edge after a restart sets the grid */
     s_last_evt = esp_timer_get_time();
     s_rchk_t = s_last_evt;
     s_rchk_n = s_drdy_cnt;
@@ -1395,6 +1439,7 @@ static void acq_task(void *arg)
             s_nodrdy_n = 0;
             if (s_drdy_lost) {
                 s_drdy_lost = false;
+                s_prev_edge_t = 0;             /* the clock stopped: no periods to count over the gap */
                 bump_epoch();                  /* the sample grid moved over the gap */
                 note(ESP_LOG_INFO, "DRDY running again after a gap: new epoch, rate fit restarts");
             } else {

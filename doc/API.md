@@ -195,6 +195,7 @@ curl 'http://vseismo/api/wave?since=118000&max=1000&order=oldest'
 | `cap_bad_us` | µs | How far the last such edge time was from its interrupt time. |
 | `drdy_rate` | edges/s | DRDY edges counted per second over the last 1 s check, on either path. Matches `fs_in` to within a few tenths of a percent. |
 | `drdy_rate_bad` | checks | 1 s checks where `drdy_rate` was more than 5 % off `fs_in`: edges counted twice (wrong edge, glitches) or missed. Should stay 0. |
+| `edge_fixes` | passes | Reads whose DRDY edge count was corrected from the edge times. After a flash stall longer than the ADC's 2-deep FIFO, the first read gives a very narrow extra DRDY pulse (which the capture latches), and an overflowed FIFO pulses DRDY only every other period. The station keeps only edges on the sample grid and counts the periods between them, so the sample grid doesn't slip. A few per NVS page erase or OTA is normal; the held samples show in `overruns`. |
 | `ring_len` | output samples | Samples the station keeps for `/api/wave`: 131072 in PSRAM, or 4096 in internal RAM when the board has no PSRAM. Divide by `fs_out` for the history in seconds. |
 | `refsub.state` | | 1 Hz template subtraction: `off`, `learning` (under 10 periods, not subtracting yet), `active`, `no_ref` (no reference edge for 3 s: frozen, not subtracting), `no_mem` |
 | `refsub.periods` | periods | Reference periods learned since the template was cleared (switching it on, or an acquisition restart) |

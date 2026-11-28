@@ -242,6 +242,7 @@ Host simulation, with the real timing code, a 23.4 ppm fast ADC clock, a 12 ppm 
 2. ADC: STATUS DRDY bits set on new data, `stale_frames` and `overruns` at 0 in steady state, `drdy_rate` within a few tenths of a percent of `fs_in`.
 3. With GPS PPS and `capture=isr`: `time.quality` reaches `pps` after 10 edges. Note `ref.rate_sigma_ppm`.
 4. With `capture=mcpwm`: the boot log confirms both capture channels, `cap_bad` and `drdy_rate_bad` stay at 0, `overruns` stays flat across a settings save, and `rate_sigma_ppm` drops by more than ten times. Then `mcpwm` can become the default.
+5. Settings saves: most write a few hundred bytes with no effect on the stream. About one in six fills an NVS page, and the page erase stalls the stream for about 17 ms (16 to 20 held samples in `overruns`). That stall must not move the sample grid: `edge_fixes` may step, `ref.rate_rejects` must not. Bench, 40 saves with a changed value: 7 erase stalls, 5 edge fixes, 0 rejects. Writing an unchanged value doesn't touch flash at all (NVS skips identical blobs).
 
 ## Firmware Architecture
 
