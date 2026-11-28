@@ -112,6 +112,8 @@ Screw terminals are Phoenix MKDS 1,5 at 5.08 mm. Module sockets and jumper heade
 | J3-9 | GPIO5 | I2C_SCL | J2-3 |
 | J1-2, J1-12/13, J3-2/3, J3-7, J3-11, J3-13/14 | RST, GPIO26/25, UART0, GPIO27, GPIO28, USB | not routed | DevKit's own buttons, LED and USB ports |
 
+**Waveshare ESP32-C5-WIFI6-KIT.** Its two 16-pin headers match the DevKitC-1 v1.2 pin for pin (pin 16 of each is its battery line; the carrier leaves both unconnected), so it runs the same firmware on the carrier, external antenna included. Remove R39 first: it's a 0 Ω link from GPIO6, the carrier's SCLK, to the board's battery-sense circuit. With R39 fitted, the ADC sees one clock edge too many or too few per frame, at any SPI speed: every frame fails its CRC and the probe reads junk IDs. With R39 removed it reads 0x2205 with no CRC errors. On the bench this board gave the quietest terminated-input channel of the two. The app's log doesn't reach its native USB port after the ROM lines (an open issue); OTA and the HTTP API work.
+
 ## Click pin use (mikroBUS pattern)
 
 | Socket pad | mikroBUS | Net |
