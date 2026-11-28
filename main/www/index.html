@@ -54,6 +54,8 @@ h1{margin:0;font-size:2.3rem;line-height:1.1;font-weight:680;letter-spacing:.01e
 
 .spec{background:var(--paper);border:1px solid var(--line);border-radius:3px}
 .spec canvas{display:block;width:100%;height:220px}
+.mains{background:var(--paper);border:1px solid var(--line);border-radius:3px}
+.mains canvas{display:block;width:100%;height:90px}
 .cap{font-size:.86rem;color:var(--muted);margin:6px 0 22px;max-width:80ch}
 
 details{border-top:1px solid var(--line);padding:2px 0}
@@ -132,6 +134,9 @@ progress{width:220px;height:10px}
   <div class="ro" id="ro0"></div>
   <div class="ro" id="ro1"></div>
 </section>
+
+<div class="mains"><canvas id="mains" aria-label="Mains frequency deviation"></canvas></div>
+<p class="cap" id="mainscap">Mains frequency minus 60 Hz, last 10 minutes.</p>
 
 <div class="spec"><canvas id="spec" aria-label="Noise spectrum, both channels"></canvas></div>
 <p class="cap" id="speccap">Power spectral density of the last stretch of data, Hann window. With the inputs shorted this is the ADC floor; with the amplifier connected it is the station floor.</p>
@@ -421,7 +426,6 @@ function readouts(){
         row('Relative to full scale',s.dbfs!=null?fmt(s.dbfs,1)+' dBFS':'n/a')+
         row('Offset',grp(s.mean)+' counts')+
         row('Peak to peak',grp(s.max-s.min)+' counts')+
-        row('Clipped samples, last second','<span style="color:var(--'+(s.clips?'bad':'text')+')">'+s.clips+'</span>')+
         '</table>';}
   });
 }
@@ -431,6 +435,7 @@ function status(){
   xhr('GET','/api/status',null,function(err,s){
     if(err||!s){setDot('d-wifi','bad');$('s-wifi').textContent='station not answering';return;}
     S.status=s;
+    mainsPush(s.mains);
     $('code').textContent=s.network+'.'+s.station;
     $('sub').textContent='vseismo '+s.fw+', up '+dur(s.uptime);
     if(s.time.valid){$('utc').textContent=utcStr(s.utc_ms,true)+' UTC';}
@@ -471,6 +476,41 @@ function status(){
     $('netkv').innerHTML=kv([['Address',w.ip+(w.ip6?'  '+w.ip6:'')],['Network',w.mode==='ap'?'setup portal':w.ssid+', channel '+w.ch+' ('+w.band+' GHz), '+w.rssi+' dBm'],
       ['Firmware',s.fw+' on IDF '+s.idf+', image '+s.ota]].concat(hwRows(s)));
   });
+}
+/* ── mains deviation ─────────────────────────────────────────────────────
+ * Grid frequency minus nominal, from /api/status every 2 s: 300 points,
+ * 10 minutes, kept in the page only. */
+var MAINS_N=300,MAINS_NOM=60;
+function mainsPush(m){
+  if(!S.mains)S.mains=[];
+  var on=!!(m&&m.enabled&&m.present&&m.freq_hz!=null);
+  S.mains.push(on?(m.freq_hz-MAINS_NOM)*1000:NaN);   // mHz
+  if(S.mains.length>MAINS_N)S.mains.shift();
+  S.mainsInfo=m||null;
+  if(!$('pause').checked)drawMains();
+}
+function drawMains(){
+  var c=fit($('mains')),g=c.g,W=c.w,H=c.h,v=S.mains||[],m=S.mainsInfo;
+  g.fillStyle=css('--paper');g.fillRect(0,0,W,H);
+  var amp=20,i,n=0;
+  for(i=0;i<v.length;i++)if(!isNaN(v[i])){amp=Math.max(amp,Math.abs(v[i])*1.15);n++;}
+  var mid=H/2,k=(H/2-8)/amp,px=W/(MAINS_N-1),x0=W-(v.length-1)*px;
+  g.strokeStyle=css('--grid2');g.beginPath();g.moveTo(0,mid+.5);g.lineTo(W,mid+.5);g.stroke();
+  g.strokeStyle=css('--ink0');g.lineWidth=1.3;g.beginPath();
+  var pen=false;
+  for(i=0;i<v.length;i++){if(isNaN(v[i])){pen=false;continue;}
+    var x=x0+i*px,y=mid-v[i]*k;if(pen)g.lineTo(x,y);else g.moveTo(x,y);pen=true;}
+  g.stroke();
+  g.fillStyle=css('--muted');g.font='11px system-ui,sans-serif';
+  g.fillText('±'+fmt(amp,0)+' mHz',8,14);
+  if(!n){g.font='13px system-ui,sans-serif';
+    g.fillText(m&&m.enabled?'Mains enabled, no zero-cross signal yet':'Mains input off (mains=1 and the zero-cross module)',16,mid+4);}
+  var cap='Mains frequency minus 60 Hz, last 10 minutes.';
+  if(m&&m.enabled&&m.freq_hz!=null){
+    var d=function(f){return f==null?'n/a':((f-MAINS_NOM)*1000>=0?'+':'')+fmt((f-MAINS_NOM)*1000,1)+' mHz';};
+    cap+=' Now '+d(m.freq_hz)+', 60 s range '+d(m.freq_min_60s)+' to '+d(m.freq_max_60s)+
+      (m.time_error_ms!=null?', grid time error '+(m.time_error_ms>=0?'+':'')+fmt(m.time_error_ms,1)+' ms':'')+'.';}
+  $('mainscap').textContent=cap;
 }
 function hwRows(s){
   var h=s.hw,kb=function(b){return Math.round(b/1024)+' KB';};
@@ -569,7 +609,7 @@ $('fwbtn').onclick=upload;$('logbtn').onclick=loadLog;
 $('p-log').addEventListener('toggle',function(){if(this.open)loadLog();});
 $('reboot').onclick=function(){if(confirm('Reboot the station? Recording stops for about ten seconds.'))
   xhr('POST','/api/reboot','',function(){setTimeout(function(){location.reload();},12000);},'application/x-www-form-urlencoded');};
-window.addEventListener('resize',function(){S.dirty=true;});
+window.addEventListener('resize',function(){S.dirty=true;drawMains();});
 
 var lastSpec=0;
 function frame(t){
