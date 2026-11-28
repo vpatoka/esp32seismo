@@ -891,7 +891,10 @@ static bool service_drdy(void)
                 double x = (double)span * s_st.fs_in / 1e6;
                 int64_t per = llround(x);
                 if (per >= 1 && fabs(x - (double)per) < EDGE_GRID_TOL) {
-                    if ((uint32_t)per != avail) {
+                    /* Also when the counts agree but a newer edge is off the
+                     * grid: a missed edge plus an extra pulse cancel in the
+                     * count, and the extra pulse's time must not be used. */
+                    if ((uint32_t)per != avail || i > 0) {
                         s_st.edge_fixes++;
                         total = (uint32_t)per;
                         regrid = true;
