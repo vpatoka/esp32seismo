@@ -630,9 +630,19 @@ bad:
 
 esp_err_t config_commit(const seismo_config_t *c, bool acq_changed)
 {
+    /* Save first: settings that didn't reach NVS must not run either, or
+     * the station would record under settings a reboot then drops. */
+    static seismo_config_t old;          /* callers hold the config lock */
+    old = g_config;
     g_config = *c;
     esp_err_t err = config_save();
-    if (err == ESP_OK && s_mains_staged >= 0 && (uint8_t)s_mains_staged != s_mains_stored) {
+    if (err != ESP_OK) {
+        g_config = old;
+        s_mains_staged = -1;
+        ESP_LOGE(TAG, "Config not saved: settings left as they were");
+        return err;
+    }
+    if (s_mains_staged >= 0 && (uint8_t)s_mains_staged != s_mains_stored) {
         nvs_handle_t nvs;
         err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
         if (err == ESP_OK) {
