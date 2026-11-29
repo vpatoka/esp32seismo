@@ -55,6 +55,8 @@ static const char *TAG = "TIME";
 #define REF_FIRST_GPS_US   (120 * 1000000LL)   /* a cold GPS may take a minute or two to fix */
 #define REF_MIN_GAP_US     900000              /* edges closer than this are glitches, dropped in the ISR */
 #define RTC_POLL_S         60
+#define RTC_CLOCK_POLL_US  1000000LL
+#define RTC_CLOCK_STALE_US (4 * RTC_CLOCK_POLL_US)
 
 #define RATE_WIN           300     /* reference edges in the fit window */
 #define RATE_MIN_PTS       10      /* edges before the rate is reported */
@@ -97,6 +99,7 @@ static volatile bool s_rtc_write_due;   /* the second-boundary timer fired: writ
 static esp_timer_handle_t s_rtc_timer;
 static int64_t s_rtc_last_write;        /* esp time of the last write, 0 = none this boot. Task only. */
 static int64_t s_rtc_write_t;           /* write that moved the SQW phase, 0 = handled. Task only. */
+static int64_t s_rtc_clock_read_t;      /* timestamp of the display snapshot, guarded by s_mux */
 
 /* Boot seed at the RTC seconds rollover. Task only, except s_seed_tick. */
 #define SEED_POLL_US       2000
@@ -315,6 +318,7 @@ void timebase_get_status(tb_status_t *out)
     acq_get_position(&n, &t_d, &epoch);
     portENTER_CRITICAL(&s_mux);
     *out = s_st;
+    if (now - s_rtc_clock_read_t >= RTC_CLOCK_STALE_US) out->rtc_utc_s = 0;
     out->quality = model_usable(epoch, now) ? TB_TQ_PPS : s_st.time_valid ? s_src_q : TB_TQ_NONE;
     portEXIT_CRITICAL(&s_mux);
     int64_t ntp = s_ntp_last_us;
@@ -652,6 +656,20 @@ static void rtc_poll(void)
     s_st.rtc_model = ds323x_model_name();
 }
 
+/* A calendar snapshot for display only; it does not set either clock. */
+static void rtc_clock_poll(void)
+{
+    time_t utc = 0;
+    bool osf = true;
+    const bool valid = ds323x_online() && ds323x_read_time(&utc, &osf) == ESP_OK &&
+                       !osf && utc >= NTP_MIN_EPOCH && utc <= NTP_MAX_EPOCH;
+    const int64_t read_t = esp_timer_get_time();
+    portENTER_CRITICAL(&s_mux);
+    s_st.rtc_utc_s = valid ? (int64_t)utc : 0;
+    s_rtc_clock_read_t = read_t;
+    portEXIT_CRITICAL(&s_mux);
+}
+
 /* ── Rate loop ──────────────────────────────────────────────────────────── */
 
 /* Fit state. Points are stored as residuals against the nominal rate so
@@ -903,6 +921,7 @@ static void timebase_task(void *arg)
 {
     (void)arg;
     int64_t last_rtc_poll = 0;
+    int64_t last_rtc_clock = 0;
     int64_t last_edge_seen = 0;
     const int64_t started = esp_timer_get_time();
     bool ref_warned = false;
@@ -957,6 +976,13 @@ static void timebase_task(void *arg)
             if (now - last_rtc_poll > (int64_t)RTC_POLL_S * 1000000) {
                 last_rtc_poll = now;
                 rtc_poll();
+            }
+            /* Do not start another transfer while the rollover seed is
+             * active or a second-boundary write is pending. */
+            if (now - last_rtc_clock >= RTC_CLOCK_POLL_US && !s_seed_active &&
+                !s_rtc_write_due && (!s_rtc_timer || !esp_timer_is_active(s_rtc_timer))) {
+                last_rtc_clock = esp_timer_get_time();
+                rtc_clock_poll();
             }
         }
         acq_log_drain();                /* last: it may block on the console */

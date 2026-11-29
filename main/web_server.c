@@ -776,6 +776,8 @@ static esp_err_t api_status_handler(httpd_req_t *req)
     num(espm, sizeof(espm), tb.rate_valid ? tb.esp_ppm : NAN, 3);
     num(sigm, sizeof(sigm), tb.rate_valid ? tb.rate_sigma_ppm : NAN, 4);
     num(temp, sizeof(temp), tb.rtc_online ? tb.rtc_temp_c : NAN, 2);
+    char rtc_utc[24] = "null";
+    if (tb.rtc_utc_s) snprintf(rtc_utc, sizeof(rtc_utc), "%lld", (long long)tb.rtc_utc_s);
 
     char buf[1400];
     int n = snprintf(buf, sizeof(buf),
@@ -787,7 +789,7 @@ static esp_err_t api_status_handler(httpd_req_t *req)
         "\"ref\":{\"type\":\"%s\",\"edge\":\"%s\",\"seen\":%s,\"edges\":%lu,\"age_ms\":%lld,"
         "\"rate_valid\":%s,\"fs\":%s,\"adc_ppm\":%s,\"esp_ppm\":%s,"
         "\"rate_sigma_ppm\":%s,\"rate_points\":%lu,\"rate_rejects\":%lu},"
-        "\"rtc\":{\"enabled\":%s,\"online\":%s,\"model\":\"%s\",\"osf\":%s,\"temp\":%s},"
+        "\"rtc\":{\"enabled\":%s,\"online\":%s,\"model\":\"%s\",\"osf\":%s,\"temp\":%s,\"utc_s\":%s},"
         "\"wifi\":{\"mode\":\"%s\",\"up\":%s,\"ssid\":\"%s\",\"rssi\":%d,\"ch\":%d,\"band\":\"%s\","
         "\"ip\":\"%s\",\"ip6\":\"%s\"},"
         "\"faults\":%lu,\"class_a\":%s,\"ota\":\"%s\",\"ota_busy\":%s",
@@ -803,7 +805,7 @@ static esp_err_t api_status_handler(httpd_req_t *req)
         tb.rate_valid ? "true" : "false", fsm, appm, espm,
         sigm, (unsigned long)tb.rate_points, (unsigned long)tb.rate_rejects,
         tb.rtc_enabled ? "true" : "false", tb.rtc_online ? "true" : "false", tb.rtc_model,
-        tb.rtc_osf ? "true" : "false", temp,
+        tb.rtc_osf ? "true" : "false", temp, rtc_utc,
         g_wifi_mode == SEISMO_WIFI_AP_PROVISIONING ? "ap" : "sta",
         g_wifi_connected ? "true" : "false", ssid, rssi, ch, ch > 14 ? "5" : ch ? "2.4" : "",
         g_ip_address, ip6,
@@ -842,15 +844,17 @@ static esp_err_t api_status_handler(httpd_req_t *req)
     num(mlo, sizeof(mlo), ms.enabled ? ms.freq_min_hz : NAN, 5);
     num(mhi, sizeof(mhi), ms.enabled ? ms.freq_max_hz : NAN, 5);
     num(mte, sizeof(mte), ms.enabled && ms.time_error_valid ? ms.time_error_ms : NAN, 1);
+    char grid_utc[24] = "null";
+    if (ms.clock_utc_ms) snprintf(grid_utc, sizeof(grid_utc), "%lld", (long long)ms.clock_utc_ms);
     char mb[480];
     int k = snprintf(mb, sizeof(mb),
         ",\"mains\":{\"enabled\":%s,\"capture\":\"%s\",\"present\":%s,\"freq_hz\":%s,"
         "\"freq_avg_60s\":%s,\"freq_min_60s\":%s,\"freq_max_60s\":%s,\"corrected\":%s,"
-        "\"time_error_ms\":%s,\"anchor_age_s\":%lld,\"cycles\":%llu,\"missed\":%lu,\"glitches\":%lu,"
+        "\"time_error_ms\":%s,\"anchor_age_s\":%lld,\"clock_utc_ms\":%s,\"cycles\":%llu,\"missed\":%lu,\"glitches\":%lu,"
         "\"dips\":%lu,\"last_dip_ms\":%lu,\"storm_trips\":%lu,\"storm_latched\":%s}",
         ms.enabled ? "true" : "false", ms.enabled ? (ms.capture_hw ? "mcpwm" : "isr") : "",
         ms.present ? "true" : "false", mf, ma, mlo, mhi, ms.corrected ? "true" : "false",
-        mte, (long long)(ms.enabled ? ms.anchor_age_s : -1), (unsigned long long)ms.cycles,
+        mte, (long long)(ms.enabled ? ms.anchor_age_s : -1), grid_utc, (unsigned long long)ms.cycles,
         (unsigned long)ms.missed, (unsigned long)ms.glitches, (unsigned long)ms.dips,
         (unsigned long)ms.last_dip_ms, (unsigned long)ms.storm_trips,
         ms.storm_latched ? "true" : "false");

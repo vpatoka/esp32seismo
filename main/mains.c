@@ -8,7 +8,8 @@
  * Task side, once a second: assign cycle numbers to the new edges (a gap of
  * k periods counts k cycles), least-squares fit of time against cycle number
  * for the period, correct it for the ESP crystal, keep a 60 s history, and
- * track grid time against UTC from an anchor.
+ * track grid time against UTC from an anchor. The display clock advances
+ * from that anchor on observed cycles only, without further UTC steering.
  *
  * The ring is single-writer (the ISR) and single-reader (the task). The task
  * copies without masking interrupts, so it never delays a DRDY interrupt, and
@@ -93,14 +94,14 @@ static mains_status_t s_st;               /* published copy, under s_mux */
 static uint32_t s_tail;                   /* next ring index to read */
 static int64_t  s_prev_t;                 /* last processed edge, 0 = no continuity */
 static double   s_period_us = 1e6 / MAINS_NOMINAL_HZ;
-static uint64_t s_cycles;
+static uint64_t s_cycles, s_observed;
 static uint32_t s_missed, s_dips, s_last_dip_ms;
 static int64_t  s_last_dip_log;
 static bool     s_present;
 
 static bool     s_anchor_valid;
 static int64_t  s_anchor_utc_us, s_anchor_esp_us;
-static uint64_t s_anchor_cycles;
+static uint64_t s_anchor_cycles, s_anchor_observed;
 
 static uint32_t s_trips;
 static bool     s_trip_handled, s_latched, s_fault_up;
@@ -225,6 +226,7 @@ static void process(int64_t now)
         if (k < 1) k = 1;
         s_missed += (uint32_t)(k - 1);
         s_cycles += (uint64_t)k;
+        s_observed++;
         x += (double)k;
         s_prev_t = t;
         ADD(x, (double)(t - y0));
@@ -259,8 +261,10 @@ static void process(int64_t now)
     }
     if (!present) break_continuity();
 
-    /* Grid time against UTC, from an anchor edge. */
+    /* Both use the same starting edge. The existing drift estimate bridges
+     * short gaps; the display clock only counts edges we actually saw. */
     double terr = NAN;
+    int64_t clock_utc_ms = 0;
     if (present && s_prev_t) {
         if (!s_anchor_valid && !isnan(f) && timebase_time_valid()) {
             const int64_t u = timebase_esp_to_utc_us(s_prev_t);
@@ -268,10 +272,16 @@ static void process(int64_t now)
                 s_anchor_utc_us = u;
                 s_anchor_esp_us = s_prev_t;
                 s_anchor_cycles = s_cycles;
+                s_anchor_observed = s_observed;
                 s_anchor_valid = true;
             }
         }
         if (s_anchor_valid) {
+            if (now - s_prev_t < MAINS_DIP_US) {
+                const uint64_t elapsed = s_observed - s_anchor_observed;
+                const int64_t elapsed_us = (int64_t)(elapsed * 1000000 / MAINS_NOMINAL_HZ);
+                clock_utc_ms = (s_anchor_utc_us + elapsed_us) / 1000;
+            }
             const int64_t u = timebase_esp_to_utc_us(s_prev_t);
             if (u) {
                 const double grid_s = (double)(s_cycles - s_anchor_cycles) / MAINS_NOMINAL_HZ;
@@ -303,6 +313,7 @@ static void process(int64_t now)
         .time_error_valid = !isnan(terr),
         .time_error_ms = terr,
         .anchor_age_s = s_anchor_valid ? (now - s_anchor_esp_us) / 1000000 : -1,
+        .clock_utc_ms = clock_utc_ms,
         .cycles = s_cycles,
         .missed = s_missed,
         .glitches = s_glitches,

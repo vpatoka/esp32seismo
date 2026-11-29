@@ -31,7 +31,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-#define MAINS_NOMINAL_HZ        60.0
+#define MAINS_NOMINAL_HZ        60
 #define MAINS_GATE_US           12000     /* edges closer than this are glitches (0.72 period) */
 #define MAINS_DIP_US            100000    /* a gap this long between edges is a dip */
 #define MAINS_ABSENT_US         1000000   /* no edge for this long: not present */
@@ -52,6 +52,7 @@ typedef struct {
     bool     time_error_valid;
     double   time_error_ms;   /* grid time minus UTC since the anchor; positive: grid ahead */
     int64_t  anchor_age_s;    /* seconds since the time-error anchor, -1 = none */
+    int64_t  clock_utc_ms;    /* anchor UTC plus observed cycles / 60, 0 if unavailable */
     uint64_t cycles;          /* counted since boot, missed edges included */
     uint32_t missed;          /* edges inferred from gaps of 2 to 6 periods */
     uint32_t glitches;        /* edges inside the glitch gate */

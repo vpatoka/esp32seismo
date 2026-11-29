@@ -51,6 +51,8 @@ Sample timestamps come from one of two models.
 
 A DS323x SQW reference (`ref.type` `rtc`) improves the rate measurement only. Its edges are not UTC seconds, so it never gives `pps` quality.
 
+`rtc.utc_s` is the latest UTC calendar reading in Unix seconds from the DS323x itself, not the system clock. The timebase task reads it at most once per second for display. It is `null` if there is no valid fresh reading (including a stopped-oscillator flag or an RTC that is not enabled). It is not a sample timestamp.
+
 ## /api/status: 1 Hz reference
 
 ```
@@ -112,7 +114,8 @@ Mains frequency from a zero-cross edge on GPIO3 (carrier P8-2), with `mains=1`. 
 curl -s http://vseismo/api/status | jq .mains
 {"enabled":true,"capture":"mcpwm","present":true,"freq_hz":60.00123,
  "freq_avg_60s":59.99871,"freq_min_60s":59.99102,"freq_max_60s":60.00611,"corrected":true,
- "time_error_ms":41.6,"anchor_age_s":3600,"cycles":216000,"missed":0,"glitches":0,
+ "time_error_ms":41.6,"anchor_age_s":3600,"clock_utc_ms":1794240527736,
+ "cycles":216000,"missed":0,"glitches":0,
  "dips":0,"last_dip_ms":0,"storm_trips":0,"storm_latched":false}
 ```
 
@@ -126,11 +129,14 @@ curl -s http://vseismo/api/status | jq .mains
 | `corrected` | | `freq_hz` corrected for the ESP crystal with `ref.esp_ppm` (needs `ref.rate_valid`). Without it, the crystal's own error (tens of ppm) stays in. Against `ref=rtc` the correction is as good as the DS3231, about 1 ppm. |
 | `time_error_ms` | ms | Grid time minus UTC since the anchor: cycles / 60 less elapsed UTC. Positive means the grid is ahead. It starts at 0 at the anchor and resets after a dip, a storm trip, loss of edges or a reboot, so it is the drift since then, not the operator's absolute time error. `null` before the first anchor (needs wall-clock time). |
 | `anchor_age_s` | s | Since the time-error anchor, -1 = none |
+| `clock_utc_ms` | Unix ms | Display clock: station UTC at the anchor edge, plus one second per 60 observed TLV3501 cycles. Unlike `time_error_ms`, it does not infer missed cycles inside short gaps. UTC corrections do not steer it after the anchor. `null` while waiting for the anchor or without a recent edge; it starts a new run after a dip, lost continuity, storm trip or reboot. Never used to timestamp geophone data. |
 | `cycles` | | Counted since boot. A gap of k periods (k up to 6, under 100 ms) counts k. |
 | `missed` | | Edges inferred inside such gaps |
 | `glitches` | | Edges less than 12 ms after the previous one, ignored |
 | `dips`, `last_dip_ms` | , ms | Gaps of 100 ms up to about 1 s, and the length of the last one. A gap that reaches a once-a-second check shows as `present: false` and a log line instead. The station runs off the mains it measures, so only dips shorter than the supply's hold-up time can show here; a longer outage is a reboot with reset reason `power-on` or `brownout`. |
 | `storm_trips`, `storm_latched` | | Storm breaker: more than 30 edges in 100 ms (6 is normal) switches the GPIO3 input off from inside the ISR, so a noisy input can't starve acquisition. It comes back on after 30 s; after 3 trips it stays off until reboot (`storm_latched`). Each trip raises fault bit 17, a process fault, cleared after 60 s of clean running. |
+
+The station page displays the DS323x and TLV3501 clocks at whole-second resolution. The mains chart uses `(freq_hz − 60) × 1000` mHz, with a zero line at nominal and gaps for unavailable readings; its 10-minute history is kept only in the browser tab.
 
 ## /api/wave
 

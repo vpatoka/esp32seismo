@@ -87,6 +87,7 @@ typedef struct {
     const char *rtc_model;
     bool     rtc_osf;
     float    rtc_temp_c;
+    int64_t  rtc_utc_s;        /* latest valid DS323x calendar reading, 0 if unavailable */
 } tb_status_t;
 
 /** @brief Start the task. bus may be NULL when no RTC is fitted. */
