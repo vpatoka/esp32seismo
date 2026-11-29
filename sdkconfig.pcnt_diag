@@ -1,0 +1,2 @@
+# The SQW/PPS ISR snapshots both pulse counters, including with flash cache off.
+CONFIG_PCNT_CTRL_FUNC_IN_IRAM=y

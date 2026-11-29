@@ -1,5 +1,10 @@
 # vseismo - two-channel geophone digitizer on ESP32-C5, ESP-IDF v6.1
 
+set(mains_src "mains.c")
+if(VSEISMO_MAINS_PCNT_DIAG)
+    set(mains_src "mains_pcnt_diag.c")
+endif()
+
 idf_component_register(
     SRCS
         "vseismo.c"
@@ -13,7 +18,7 @@ idf_component_register(
         "acq.c"
         "timebase.c"
         "rtc_disc.c"
-        "mains.c"
+        "${mains_src}"
     INCLUDE_DIRS
         "."
     EMBED_FILES
@@ -38,7 +43,13 @@ idf_component_register(
         app_update
         esp_app_format
         console
+    PRIV_REQUIRES
+        esp_driver_pcnt
 )
+
+if(VSEISMO_MAINS_PCNT_DIAG)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE VSEISMO_MAINS_PCNT_DIAG=1)
+endif()
 
 # Build time as a Unix epoch. SNTP times older than this (minus a day) are
 # rejected as implausible. Evaluated at CMake configure time, which is close

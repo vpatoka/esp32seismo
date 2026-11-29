@@ -35,6 +35,9 @@
 #include "ds323x.h"
 #include "fault.h"
 #include "io_map.h"
+#ifdef VSEISMO_MAINS_PCNT_DIAG
+#include "mains.h"
+#endif
 #include "rtc_disc.h"
 #include "nvs.h"
 
@@ -195,6 +198,9 @@ static void IRAM_ATTR ref_edge(int64_t t)
     const int64_t last = s_edge_t;
     if (last && t - last < REF_MIN_GAP_US) return;
     s_edge_t = t;
+#ifdef VSEISMO_MAINS_PCNT_DIAG
+    mains_diag_ref_edge(t);
+#endif
     BaseType_t woken = pdFALSE;
     if (s_task) vTaskNotifyGiveFromISR(s_task, &woken);
     portYIELD_FROM_ISR(woken);

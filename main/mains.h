@@ -22,6 +22,16 @@
  *
  * Off by default; enabled by the "mains" setting, which lives in its own NVS
  * key so that firmware without this module keeps its config on rollback.
+ *
+ * Counting build (-D VSEISMO_MAINS_PCNT_DIAG=ON): mains_pcnt_diag.c replaces
+ * mains.c. GPIO3 feeds two free-running PCNT units, raw and through a
+ * MAINS_DIAG_FILTER_NS glitch filter, with no GPIO or PCNT interrupt. The
+ * accepted 1 Hz reference edge snapshots both (mains_diag_ref_edge), the
+ * frequency is the filtered count over MAINS_DIAG_AVG_GATES consecutive
+ * reference seconds (1/60 Hz steps), and the clock advances one second per
+ * 60 filtered pulses from a UTC anchor. The edge-timing fields (cycles,
+ * missed, glitches, dips, storm breaker) are not measured there. A noisy
+ * input costs no CPU, so there is no storm breaker either.
  */
 
 #ifndef MAINS_H
@@ -60,7 +70,23 @@ typedef struct {
     uint32_t last_dip_ms;     /* length of the last one */
     uint32_t storm_trips;
     bool     storm_latched;   /* MAINS_STORM_MAX_TRIPS reached: input off until reboot */
+#ifdef VSEISMO_MAINS_PCNT_DIAG
+    bool     diag_gate_valid; /* fresh window between consecutive 1 Hz reference edges */
+    uint32_t diag_gate_us;
+    uint32_t diag_raw_pulses; /* PCNT delta modulo MAINS_DIAG_COUNTER_MODULUS */
+    uint32_t diag_filtered_pulses;
+    uint32_t diag_avg_gates;  /* consecutive usable gates, limited to the rolling window */
+#endif
 } mains_status_t;
+
+#ifdef VSEISMO_MAINS_PCNT_DIAG
+#define MAINS_DIAG_FILTER_NS        12500
+#define MAINS_DIAG_COUNTER_MODULUS  32767
+#define MAINS_DIAG_AVG_GATES        60
+
+/** @brief Snapshot both free-running counters on a reference edge. ISR and cache-off safe. */
+void mains_diag_ref_edge(int64_t t);
+#endif
 
 /**
  * @brief Set up the edge path and start the task. Call after timebase_init(),

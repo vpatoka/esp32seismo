@@ -8,6 +8,11 @@ if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.local")
     list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.local")
 endif()
 
+option(VSEISMO_MAINS_PCNT_DIAG "Build the GPIO3 PCNT bench diagnostic instead of the mains estimator" OFF)
+if(VSEISMO_MAINS_PCNT_DIAG)
+    list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.pcnt_diag")
+endif()
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 # Firmware version. Stamped into the app descriptor (esp_app_get_description())

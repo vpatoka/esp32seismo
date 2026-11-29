@@ -855,18 +855,48 @@ static esp_err_t api_status_handler(httpd_req_t *req)
     num(mte, sizeof(mte), ms.enabled && ms.time_error_valid ? ms.time_error_ms : NAN, 1);
     char grid_utc[24] = "null";
     if (ms.clock_utc_ms) snprintf(grid_utc, sizeof(grid_utc), "%lld", (long long)ms.clock_utc_ms);
+    const char *capture = ms.enabled ? (ms.capture_hw ? "mcpwm" : "isr") : "";
+    const char *pcnt_json = "";
+#ifdef VSEISMO_MAINS_PCNT_DIAG
+    char pcnt[220];
+    char gate_us[12] = "null", raw[12] = "null", filtered[12] = "null";
+    capture = ms.enabled ? "pcnt" : "";
+    if (ms.diag_gate_valid) {
+        snprintf(gate_us, sizeof(gate_us), "%lu", (unsigned long)ms.diag_gate_us);
+        snprintf(raw, sizeof(raw), "%lu", (unsigned long)ms.diag_raw_pulses);
+        snprintf(filtered, sizeof(filtered), "%lu", (unsigned long)ms.diag_filtered_pulses);
+    }
+    int pn = snprintf(pcnt, sizeof(pcnt),
+        ",\"pcnt\":{\"gate_valid\":%s,\"gate_us\":%s,\"raw_pulses\":%s,\"filtered_pulses\":%s,"
+        "\"filter_ns\":%d,\"counter_modulus\":%d,\"avg_gates\":%lu,\"avg_target\":%d}",
+        ms.diag_gate_valid ? "true" : "false", gate_us, raw, filtered,
+        MAINS_DIAG_FILTER_NS, MAINS_DIAG_COUNTER_MODULUS,
+        (unsigned long)ms.diag_avg_gates, MAINS_DIAG_AVG_GATES);
+    if (pn < 0 || pn >= (int)sizeof(pcnt)) return send_json_err(req, "PCNT status overflow");
+    pcnt_json = pcnt;
+    /* The counting build measures none of the edge-timing counters: null, so
+     * the bridge drops them instead of exporting zeros as measurements. */
+    const char *edge_json = "\"cycles\":null,\"missed\":null,\"glitches\":null,\"dips\":null,"
+                            "\"last_dip_ms\":null,\"storm_trips\":null,\"storm_latched\":null";
+    char mb[704];
+#else
+    char edge_json[200];
+    int en = snprintf(edge_json, sizeof(edge_json),
+        "\"cycles\":%llu,\"missed\":%lu,\"glitches\":%lu,\"dips\":%lu,"
+        "\"last_dip_ms\":%lu,\"storm_trips\":%lu,\"storm_latched\":%s",
+        (unsigned long long)ms.cycles, (unsigned long)ms.missed, (unsigned long)ms.glitches,
+        (unsigned long)ms.dips, (unsigned long)ms.last_dip_ms, (unsigned long)ms.storm_trips,
+        ms.storm_latched ? "true" : "false");
+    if (en < 0 || en >= (int)sizeof(edge_json)) return send_json_err(req, "status overflow");
     char mb[480];
+#endif
     int k = snprintf(mb, sizeof(mb),
         ",\"mains\":{\"enabled\":%s,\"capture\":\"%s\",\"present\":%s,\"freq_hz\":%s,"
         "\"freq_avg_60s\":%s,\"freq_min_60s\":%s,\"freq_max_60s\":%s,\"corrected\":%s,"
-        "\"time_error_ms\":%s,\"anchor_age_s\":%lld,\"clock_utc_ms\":%s,\"cycles\":%llu,\"missed\":%lu,\"glitches\":%lu,"
-        "\"dips\":%lu,\"last_dip_ms\":%lu,\"storm_trips\":%lu,\"storm_latched\":%s}",
-        ms.enabled ? "true" : "false", ms.enabled ? (ms.capture_hw ? "mcpwm" : "isr") : "",
+        "\"time_error_ms\":%s,\"anchor_age_s\":%lld,\"clock_utc_ms\":%s,%s%s}",
+        ms.enabled ? "true" : "false", capture,
         ms.present ? "true" : "false", mf, ma, mlo, mhi, ms.corrected ? "true" : "false",
-        mte, (long long)(ms.enabled ? ms.anchor_age_s : -1), grid_utc, (unsigned long long)ms.cycles,
-        (unsigned long)ms.missed, (unsigned long)ms.glitches, (unsigned long)ms.dips,
-        (unsigned long)ms.last_dip_ms, (unsigned long)ms.storm_trips,
-        ms.storm_latched ? "true" : "false");
+        mte, (long long)(ms.enabled ? ms.anchor_age_s : -1), grid_utc, edge_json, pcnt_json);
     if (k < 0 || k >= (int)sizeof(mb)) return send_json_err(req, "status overflow");
 
     set_json_headers(req);

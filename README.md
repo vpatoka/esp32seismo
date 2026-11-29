@@ -84,7 +84,7 @@ The infrastructure (WiFi on 2.4 and 5 GHz, captive portal, OTA with rollback, US
 - **Three ADC clock paths**: external oscillator, crystal-derived LEDC, or the stock LTC6903
 - **Rate measurement** against a GPS PPS or DS3231 1 Hz edge: a least-squares fit over 300 edges, to about 0.01 ppm, with its own uncertainty
 - **Hardware edge capture** (opt-in): DRDY and the 1 Hz edge latched by an MCPWM timer, free of interrupt jitter
-- **Mains frequency** (opt-in, `mains=1`): 60 Hz zero-cross on GPIO3, timed on the same capture timer, with grid time error, dip counting and a storm breaker that keeps a noisy input away from acquisition
+- **Mains frequency** (opt-in, `mains=1`): 60 Hz zero-cross on GPIO3, in one of two builds. The default build times each edge on the same capture timer, with grid time error, dip counting and a storm breaker that keeps a noisy input away from acquisition. The counting build (`-D VSEISMO_MAINS_PCNT_DIAG=ON`) counts filtered pulses in hardware (PCNT) between 1 Hz reference edges, with no interrupt per pulse: a 60 s average frequency in 1/60 Hz steps and a mains clock. See `doc/API.md`, "/api/status: mains"
 - **Up to 44 minutes of history** at 100 SPS in PSRAM, with catch-up reads for a recorder that fell behind
 - **Tuning page**: live drum-recorder trace, per-channel readouts in counts, µV, mV and µm/s, a noise spectrum (under Noise diagnostics), settings, bench tests
 - **Bench tests** without a soldering iron: shorted inputs, test levels, offset zero, filter sync
@@ -249,7 +249,7 @@ C only, native IDF APIs, no Arduino, no managed components.
 | Timebase | 10 | 1 Hz rate fit, PPS timestamp model, sample-clock slew, DS3231 (owns I2C), prints the acquisition log lines |
 | httpd | default | API and page |
 | Captive DNS, button | 5, 4 | Housekeeping |
-| Mains (with `mains=1`) | 3 | Zero-cross period fit, grid time error, dips, storm breaker service |
+| Mains (with `mains=1`) | 3 | Default build: zero-cross period fit, grid time error, dips, storm breaker service. Counting build: anchors the mains clock to UTC |
 | LED | 2 | Housekeeping |
 
 - **One owner per peripheral:** acquisition owns SPI, timebase owns I2C.
@@ -369,6 +369,7 @@ curl --data-binary @vseismo.cfg http://vseismo/api/config/import
 | `main/acq.c` | DRDY interrupt and MCPWM capture, acquisition task, clock paths, FIR, output ring, statistics |
 | `main/timebase.c` | SNTP, DS3231 holdover, 1 Hz rate fit, PPS timestamp model, slewed sample clock |
 | `main/mains.c` | Optional mains zero-cross on GPIO3: edge capture, storm breaker, 60 Hz period fit, grid time error |
+| `main/mains_pcnt_diag.c` | Replaces `mains.c` with `-D VSEISMO_MAINS_PCNT_DIAG=ON` (and `sdkconfig.pcnt_diag`): PCNT pulse counts gated by the 1 Hz reference, 60 s average, mains clock |
 | `main/web_server.c` | Config, HTTP API, OTA writer, captive portal routes |
 | `main/console.c` | USB console |
 | `main/captive_dns.c`, `event_log.c`, `ds323x.c` | Shared with esp32nixie |

@@ -56,7 +56,7 @@ h1{margin:0;font-size:2.3rem;line-height:1.1;font-weight:680;letter-spacing:.01e
 .spec canvas{display:block;width:100%;height:220px}
 .mains-panel h2{font-size:1.05rem;font-weight:620;margin:0 0 8px}
 .mains-clocks{display:flex;flex-wrap:wrap;gap:8px 32px;margin-bottom:10px}
-.mains-clocks div{display:grid;gap:2px}
+.mains-clocks div:not([hidden]){display:grid;gap:2px}
 .mains-clock-label{color:var(--muted);font-size:.86rem}
 .mains-clocks output{font-weight:600}
 .mains{background:var(--paper);border:1px solid var(--line);border-radius:3px}
@@ -145,8 +145,12 @@ progress{width:220px;height:10px}
   <div class="mains-clocks">
     <div><label for="rtc-clock" class="mains-clock-label">DS3231 clock</label>
       <output id="rtc-clock" aria-live="off">Waiting for station</output></div>
+    <div id="grid-count-box" hidden><label for="grid-count" class="mains-clock-label">TLV3501 pulse count</label>
+      <output id="grid-count" aria-live="off"></output></div>
     <div><label for="grid-clock" class="mains-clock-label">TLV3501 clock · 60 cycles per second</label>
       <output id="grid-clock" aria-live="off">Waiting for station</output></div>
+    <div id="grid-offset-box" hidden><label for="grid-offset" class="mains-clock-label">Mains minus station UTC</label>
+      <output id="grid-offset" aria-live="off"></output></div>
   </div>
   <div class="mains"><canvas id="mains" role="img" aria-label="Signed frequency deviation from 60 Hz over the last ten minutes"></canvas></div>
   <p class="cap" id="mainscap">0 mHz = 60.000 Hz. Waiting for station readings.</p>
@@ -461,7 +465,7 @@ function status(){
       setDot('d-wifi','bad');$('s-wifi').textContent='station not answering';return;
     }
     S.status=s;
-    mainsPush(s.rtc,s.mains,true);
+    mainsPush(s.rtc,s.mains,true,s.ref&&s.ref.type);
     $('code').textContent=s.network+'.'+s.station;
     $('sub').textContent='vseismo '+s.fw+', up '+dur(s.uptime);
     if(s.time.valid){$('utc').textContent=utcStr(s.utc_ms,true)+' UTC';}
@@ -515,19 +519,36 @@ function signed(v,d){
   var n=Number(v.toFixed(d));
   return (n>0?'+':n<0?'−':'')+Math.abs(n).toFixed(d);
 }
-function mainsPush(r,m,online){
+function mainsPush(r,m,online,ref){
   var enabled=!!(m&&m.enabled),present=enabled&&m.present;
+  var pcnt=enabled&&m.capture==='pcnt'?m.pcnt:null;
   var v=present?deviation(m.freq_hz):null,t=performance.now();
   mainsPoints.push({t:t,v:v});
   while(mainsPoints[0].t<t-MAINS_WINDOW)mainsPoints.shift();
 
   $('rtc-clock').textContent=r&&Number.isFinite(r.utc_s)?utcStr(r.utc_s*1000,true)+' UTC':
     !online?'Unavailable':r&&!r.enabled?'Not enabled':'No valid RTC reading';
+  $('grid-count-box').hidden=!pcnt;
+  $('grid-offset-box').hidden=!pcnt;
   $('grid-clock').textContent=present&&Number.isFinite(m.clock_utc_ms)?utcStr(m.clock_utc_ms,true)+' UTC':
-    !online?'Unavailable':!enabled?'Mains input off':!present?'No zero-cross signal':'Waiting for a valid run';
+    !online?'Unavailable':!enabled?'Mains input off':pcnt?
+      (!pcnt.gate_valid?'No valid reference window':v==null?'Waiting for a valid count run':'Waiting for a UTC anchor'):
+      !present?'No zero-cross signal':'Waiting for a valid run';
+  if(pcnt){
+    var refName=ref==='rtc'?'SQW':ref==='gps'?'GPS PPS':'reference';
+    $('grid-count').textContent=pcnt.gate_valid?pcnt.filtered_pulses+' pulses in the last '+refName+' second':
+      'Waiting for a valid '+refName+' second';
+    $('grid-offset').textContent=Number.isFinite(m.time_error_ms)?signed(m.time_error_ms,1)+' ms':'Unavailable';
+  }
 
   var cap='0 mHz = 60.000 Hz. ';
-  if(v!=null){
+  if(pcnt){
+    var target=pcnt.avg_target||60;
+    if(v!=null)cap+=target+' s rolling average: '+signed(v,1)+' mHz';
+    else if(!pcnt.gate_valid)cap+='Waiting for consecutive 1 Hz reference edges.';
+    else if(pcnt.avg_gates===0)cap+='Pulse count outside the usable range; frequency unavailable.';
+    else cap+='Collecting '+target+' valid seconds ('+(pcnt.avg_gates||0)+'/'+target+').';
+  }else if(v!=null){
     cap+='Now '+signed(v,1)+' mHz';
     var lo=deviation(m.freq_min_60s),hi=deviation(m.freq_max_60s);
     if(lo!=null&&hi!=null)cap+=' · 60 s range '+signed(lo,1)+' to '+signed(hi,1)+' mHz';
