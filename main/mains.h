@@ -25,13 +25,15 @@
  *
  * Counting build (-D VSEISMO_MAINS_PCNT_DIAG=ON): mains_pcnt_diag.c replaces
  * mains.c. GPIO3 feeds two free-running PCNT units, raw and through a
- * MAINS_DIAG_FILTER_NS glitch filter, with no GPIO or PCNT interrupt. The
- * accepted 1 Hz reference edge snapshots both (mains_diag_ref_edge), the
- * frequency is the filtered count over MAINS_DIAG_AVG_GATES consecutive
- * reference seconds (1/60 Hz steps), and the clock advances one second per
- * 60 filtered pulses from a UTC anchor. The edge-timing fields (cycles,
- * missed, glitches, dips, storm breaker) are not measured there. A noisy
- * input costs no CPU, so there is no storm breaker either.
+ * MAINS_DIAG_FILTER_NS glitch filter, with no GPIO interrupt. The filtered
+ * unit raises one step interrupt per edge; an edge less than
+ * MAINS_DIAG_LOCKOUT_US after the last accepted one counts as a glitch.
+ * The accepted 1 Hz reference edge snapshots the counts
+ * (mains_diag_ref_edge), the frequency is the accepted count over
+ * MAINS_DIAG_AVG_GATES consecutive reference seconds (1/60 Hz steps), and
+ * the clock advances one second per 60 accepted pulses from a UTC anchor.
+ * A storm guard (MAINS_STORM_*) stops the filtered unit if its rate runs
+ * away. cycles, missed and dips are not measured there.
  */
 
 #ifndef MAINS_H
@@ -75,6 +77,7 @@ typedef struct {
     uint32_t diag_gate_us;
     uint32_t diag_raw_pulses; /* PCNT delta modulo MAINS_DIAG_COUNTER_MODULUS */
     uint32_t diag_filtered_pulses;
+    uint32_t diag_accepted_pulses; /* filtered edges past the lockout, the count that is used */
     uint32_t diag_avg_gates;  /* consecutive usable gates, limited to the rolling window */
 #endif
 } mains_status_t;
@@ -83,6 +86,10 @@ typedef struct {
 #define MAINS_DIAG_FILTER_NS        12500
 #define MAINS_DIAG_COUNTER_MODULUS  32767
 #define MAINS_DIAG_AVG_GATES        60
+/* Filtered edges closer than this to the last accepted one are glitches.
+ * 0.84 of a 60 Hz period: rejects a spike in the low half-cycle (seen about
+ * 12.8 ms after the real edge) and still accepts a grid up to 71 Hz. */
+#define MAINS_DIAG_LOCKOUT_US       14000
 
 /** @brief Snapshot both free-running counters on a reference edge. ISR and cache-off safe. */
 void mains_diag_ref_edge(int64_t t);

@@ -536,7 +536,7 @@ function mainsPush(r,m,online,ref){
       !present?'No zero-cross signal':'Waiting for a valid run';
   if(pcnt){
     var refName=ref==='rtc'?'SQW':ref==='gps'?'GPS PPS':'reference';
-    $('grid-count').textContent=pcnt.gate_valid?pcnt.filtered_pulses+' pulses in the last '+refName+' second':
+    $('grid-count').textContent=pcnt.gate_valid?(pcnt.accepted_pulses!=null?pcnt.accepted_pulses:pcnt.filtered_pulses)+' pulses in the last '+refName+' second':
       'Waiting for a valid '+refName+' second';
     $('grid-offset').textContent=Number.isFinite(m.time_error_ms)?signed(m.time_error_ms,1)+' ms':'Unavailable';
   }

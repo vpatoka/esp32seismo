@@ -858,27 +858,33 @@ static esp_err_t api_status_handler(httpd_req_t *req)
     const char *capture = ms.enabled ? (ms.capture_hw ? "mcpwm" : "isr") : "";
     const char *pcnt_json = "";
 #ifdef VSEISMO_MAINS_PCNT_DIAG
-    char pcnt[220];
-    char gate_us[12] = "null", raw[12] = "null", filtered[12] = "null";
+    char pcnt[300];
+    char gate_us[12] = "null", raw[12] = "null", filtered[12] = "null", accepted[12] = "null";
     capture = ms.enabled ? "pcnt" : "";
     if (ms.diag_gate_valid) {
         snprintf(gate_us, sizeof(gate_us), "%lu", (unsigned long)ms.diag_gate_us);
         snprintf(raw, sizeof(raw), "%lu", (unsigned long)ms.diag_raw_pulses);
         snprintf(filtered, sizeof(filtered), "%lu", (unsigned long)ms.diag_filtered_pulses);
+        snprintf(accepted, sizeof(accepted), "%lu", (unsigned long)ms.diag_accepted_pulses);
     }
     int pn = snprintf(pcnt, sizeof(pcnt),
         ",\"pcnt\":{\"gate_valid\":%s,\"gate_us\":%s,\"raw_pulses\":%s,\"filtered_pulses\":%s,"
-        "\"filter_ns\":%d,\"counter_modulus\":%d,\"avg_gates\":%lu,\"avg_target\":%d}",
-        ms.diag_gate_valid ? "true" : "false", gate_us, raw, filtered,
-        MAINS_DIAG_FILTER_NS, MAINS_DIAG_COUNTER_MODULUS,
+        "\"accepted_pulses\":%s,\"filter_ns\":%d,\"lockout_us\":%d,\"counter_modulus\":%d,"
+        "\"avg_gates\":%lu,\"avg_target\":%d}",
+        ms.diag_gate_valid ? "true" : "false", gate_us, raw, filtered, accepted,
+        MAINS_DIAG_FILTER_NS, MAINS_DIAG_LOCKOUT_US, MAINS_DIAG_COUNTER_MODULUS,
         (unsigned long)ms.diag_avg_gates, MAINS_DIAG_AVG_GATES);
     if (pn < 0 || pn >= (int)sizeof(pcnt)) return send_json_err(req, "PCNT status overflow");
     pcnt_json = pcnt;
-    /* The counting build measures none of the edge-timing counters: null, so
-     * the bridge drops them instead of exporting zeros as measurements. */
-    const char *edge_json = "\"cycles\":null,\"missed\":null,\"glitches\":null,\"dips\":null,"
-                            "\"last_dip_ms\":null,\"storm_trips\":null,\"storm_latched\":null";
-    char mb[704];
+    /* The counting build doesn't measure cycles, missed or dips: null, so the
+     * bridge drops them instead of exporting zeros as measurements. */
+    char edge_json[160];
+    int en = snprintf(edge_json, sizeof(edge_json),
+        "\"cycles\":null,\"missed\":null,\"glitches\":%lu,\"dips\":null,"
+        "\"last_dip_ms\":null,\"storm_trips\":%lu,\"storm_latched\":%s",
+        (unsigned long)ms.glitches, (unsigned long)ms.storm_trips, ms.storm_latched ? "true" : "false");
+    if (en < 0 || en >= (int)sizeof(edge_json)) return send_json_err(req, "status overflow");
+    char mb[768];
 #else
     char edge_json[200];
     int en = snprintf(edge_json, sizeof(edge_json),

@@ -142,26 +142,31 @@ The table above describes the default build (`main/mains.c`). The counting build
 
 How it works:
 
-- GPIO3 feeds two rising-edge PCNT units: raw, and through a 12.5 µs glitch filter. Neither has a GPIO or PCNT interrupt, so the CPU cost of the input does not depend on how noisy it is. The internal pull-up is on and the pad's input hysteresis stays at the eFuse default (off). With pad hysteresis on, a chattering comparator left a few transitions per crossing spaced wider than the filter, and they were counted.
+- GPIO3 feeds two rising-edge PCNT units: raw, and through a 12.5 µs glitch filter. The raw unit has no interrupt. The filter removes µs-scale chatter in hardware, and the filtered unit raises one small IRAM interrupt per remaining edge (about 60 a second; `CONFIG_PCNT_ISR_IRAM_SAFE` keeps it running through flash writes).
+- Lockout: a filtered edge less than 14 ms (`lockout_us`) after the last accepted one is a glitch and isn't counted. It isn't retriggerable, so a glitch can't push the next real crossing out. 14 ms rejects a second switching or a spike inside a half-cycle and still accepts a grid up to 71 Hz. The gate, the average and the clock use the accepted count.
+- Storm guard: more than 30 filtered edges in 100 ms (6 is normal) stops the filtered unit from inside the interrupt, so a runaway input can't load the core next to acquisition. It restarts after 30 s and stays off after 3 trips until reboot. Each trip raises fault bit 17, cleared after 60 s of clean running.
+- The internal pull-up is on and the pad's input hysteresis stays at the eFuse default (off). With pad hysteresis on, a chattering comparator left a few transitions per crossing spaced wider than the filter, and they were counted.
 - The existing 1 Hz reference interrupt snapshots both counters on each accepted SQW/PPS edge (`ref_edge=fall` for DS323x, `rise` for GPS). The counters are never reset, so successive differences add up exactly: a pulse near a gate boundary moves to the neighbouring gate and is not lost. ADC and reference capture settings are unchanged.
-- A gate is usable when it is 1 s ± 5 ms on the ESP timer (real gates read 999 998 to 999 999 µs) and holds 45 to 75 filtered pulses. The tight window also drops the gate in which a DS3231 rewrite restarts the SQW countdown.
+- A gate is usable when it is 1 s ± 5 ms on the ESP timer (real gates read 999 998 to 1 000 004 µs), holds 45 to 75 accepted pulses, and the filtered unit wasn't stopped by the storm guard. The tight window also drops the gate in which a DS3231 rewrite restarts the SQW countdown.
 
 Fields:
 
 - `capture` is `pcnt`. `freq_min_60s` and `freq_max_60s` are `null`, `corrected` is `false` (the count is taken against reference seconds, so there is no crystal correction to apply).
-- `cycles`, `missed`, `glitches`, `dips`, `last_dip_ms`, `storm_trips` and `storm_latched` are `null`: this build measures none of them, and there is no storm breaker because a storm costs no CPU.
-- `present` is true when the last fresh gate held at least one filtered pulse.
-- `freq_hz` and `freq_avg_60s` are the same value: the filtered count over the last 60 consecutive usable reference seconds, divided by 60. It moves in steps of 1/60 Hz (16.7 mHz), and any one reading can be up to one step off; the long-run mean is unbiased. A gate outside the window above, a missed reference edge or a stale gate clears the average until 60 new gates have filled it.
-- `mains.pcnt` holds `gate_valid`, `gate_us`, `raw_pulses`, `filtered_pulses`, `filter_ns`, `counter_modulus`, `avg_gates` and `avg_target` (60). The duration and both counts are `null` until two consecutive reference edges form a fresh gate of about a second, and stay visible for such a gate even when its count is outside 45 to 75. `raw_pulses` far above `filtered_pulses` means the comparator chatters at the crossing.
-- The counts are deltas modulo `counter_modulus` (32767). A storm of a full counter range or more in one gate can alias to a low count, so this build can't prove that no pulse was ever lost or counted twice. A comparator that switches more than once at a crossing, with the transitions more than `filter_ns` apart, passes extra pulses: the frequency then reads high (61 in many gates, `time_error_ms` climbing). Check `freq_avg_60s` for plausibility against the grid.
+- `cycles`, `missed`, `dips` and `last_dip_ms` are `null`: this build doesn't measure them.
+- `glitches` counts filtered edges rejected by the lockout since boot. `storm_trips` and `storm_latched` belong to the storm guard above.
+- `present` is true when the last fresh gate held at least one accepted pulse.
+- `freq_hz` and `freq_avg_60s` are the same value: the accepted count over the last 60 consecutive usable reference seconds, divided by 60. It moves in steps of 1/60 Hz (16.7 mHz), and any one reading can be up to one step off; the long-run mean is unbiased. A gate outside the window above, a missed reference edge or a stale gate clears the average until 60 new gates have filled it.
+- `mains.pcnt` holds `gate_valid`, `gate_us`, `raw_pulses`, `filtered_pulses`, `accepted_pulses`, `filter_ns`, `lockout_us`, `counter_modulus`, `avg_gates` and `avg_target` (60). `accepted_pulses` is the count that is used; `filtered_pulses` above it means the lockout rejected edges in that gate. The duration and the counts are `null` until two consecutive reference edges form a fresh gate of about a second, and stay visible for such a gate even when its count is outside 45 to 75. `raw_pulses` far above `filtered_pulses` means the comparator chatters at the crossing.
+- The raw and filtered counts are deltas modulo `counter_modulus` (32767). A storm of a full counter range in one gate aliases them to a low count; the accepted count is a 32-bit counter and doesn't alias.
+- What the lockout can't catch: an extra edge more than 14 ms after the last accepted one. Real crossings are 16.7 ms apart, so that needs a spurious edge late in the cycle together with a missing real one. Check `freq_avg_60s` for plausibility against the grid.
 
 Mains clock:
 
-- Once 60 consecutive usable gates and station UTC are available, the `mains` task anchors the clock to the station UTC of a reference edge. `clock_utc_ms` then advances one second per 60 filtered pulses, is updated at reference edges, and is not steered by later UTC corrections.
+- Once 60 consecutive usable gates and station UTC are available, the `mains` task anchors the clock to the station UTC of a reference edge. `clock_utc_ms` then advances one second per 60 accepted pulses, is updated at reference edges, and is not steered by later UTC corrections.
 - `time_error_ms` is the mains clock minus station UTC at the latest reference edge (positive: mains ahead). It starts at 0, moves in whole cycles (16.7 ms), and is drift since the anchor, not the operator's absolute time error. Station UTC slewing shows up in it too.
 - An unusable gate, a missed reference edge or a reboot ends the run. The clock is not bridged with inferred pulses; both values are `null` until a new run is anchored. `anchor_age_s` counts from that anchor. None of this timestamps geophone data.
 
-The station page displays the DS323x and TLV3501 clocks at whole-second resolution. With the counting build it also shows the last filtered pulse count and the mains-minus-station-UTC offset. The mains chart uses `(freq_hz − 60) × 1000` mHz, with a zero line at nominal and gaps for unavailable readings; its 10-minute history is kept only in the browser tab.
+The station page displays the DS323x and TLV3501 clocks at whole-second resolution. With the counting build it also shows the last accepted pulse count and the mains-minus-station-UTC offset. The mains chart uses `(freq_hz − 60) × 1000` mHz, with a zero line at nominal and gaps for unavailable readings; its 10-minute history is kept only in the browser tab.
 
 ## /api/wave
 
