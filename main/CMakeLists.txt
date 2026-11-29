@@ -12,6 +12,7 @@ idf_component_register(
         "ads131m0x.c"
         "acq.c"
         "timebase.c"
+        "rtc_disc.c"
         "mains.c"
     INCLUDE_DIRS
         "."

@@ -497,7 +497,11 @@ function status(){
       ['Rate fit',r.type==='none'?'n/a':(r.rate_points||0)+' of 300 edges'+
         (r.rate_rejects?', '+r.rate_rejects+' rejected since boot':', none rejected')],
       ['ESP32 crystal',r.rate_valid?sgn(r.esp_ppm)+' ppm':'n/a'],
-      ['RTC',s.rtc.enabled?s.rtc.model+', '+(s.rtc.online?'online':'offline')+(s.rtc.temp!=null?', '+fmt(s.rtc.temp,2)+' °C':''):'not fitted']]);
+      ['RTC',s.rtc.enabled?s.rtc.model+', '+(s.rtc.online?'online':'offline')+(s.rtc.temp!=null?', '+fmt(s.rtc.temp,2)+' °C':'')+
+        (s.rtc.aging!=null?', aging '+s.rtc.aging:''):'not fitted'],
+      ['RTC discipline',!s.rtc.enabled||s.rtc.off_ms==null?'n/a':'UTC − RTC '+sgn(s.rtc.off_ms)+' ms, '+
+        (s.rtc.ppm!=null?sgn(s.rtc.ppm)+' ppm over '+fmt(s.rtc.fit_h,1)+' h':'fit '+(s.rtc.fit_n||0)+' samples')+
+        ', '+s.rtc.writes+' writes']]);
     $('fwsum').textContent='firmware '+s.fw;
     $('netkv').innerHTML=kv([['Address',w.ip+(w.ip6?'  '+w.ip6:'')],['Network',w.mode==='ap'?'setup portal':w.ssid+', channel '+w.ch+' ('+w.band+' GHz), '+w.rssi+' dBm'],
       ['Firmware',s.fw+' on IDF '+s.idf+', image '+s.ota]].concat(hwRows(s)));

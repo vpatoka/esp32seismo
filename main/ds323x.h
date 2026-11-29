@@ -75,11 +75,15 @@ esp_err_t ds323x_read_seconds(uint8_t *sec);
 /**
  * @brief Write UTC seconds and clear OSF.
  *
- * Writing the seconds register resets the chip's sub-second countdown, so the
- * RTC second starts at the moment this transaction completes. Call it as
- * close to the true second boundary as possible.
+ * Writing the seconds register resets the chip's sub-second countdown on the
+ * acknowledge of the seconds byte (datasheet), so the RTC second starts
+ * there. Call it as close to the true second boundary as possible.
+ *
+ * @param ack_mono_us  if not NULL: the esp_timer time of that acknowledge,
+ *                     estimated from the end of the time-register transfer
+ *                     minus the five bytes and STOP that follow it.
  */
-esp_err_t ds323x_write_time(time_t utc);
+esp_err_t ds323x_write_time(time_t utc, int64_t *ack_mono_us);
 
 /** @brief Die temperature in quarter degrees C (10-bit, 0.25 C steps). */
 esp_err_t ds323x_read_temp_q(int16_t *quarter_c);
@@ -87,8 +91,20 @@ esp_err_t ds323x_read_temp_q(int16_t *quarter_c);
 /** @brief Aging offset register (two's complement, positive slows the clock). */
 esp_err_t ds323x_get_aging(int8_t *aging);
 
-/** @brief Write aging and force a TCXO conversion so it takes effect now. */
-esp_err_t ds323x_set_aging(int8_t aging);
+/**
+ * @brief Write aging, read it back, and start a TCXO conversion so it takes
+ * effect now.
+ *
+ * The datasheet applies the register on a CONV, or on an automatic
+ * conversion only if the temperature changed, and CONV may not be started
+ * while BSY is set. @p conv_started is false when BSY was set: call
+ * ds323x_start_conv() again later. A read-back mismatch returns
+ * ESP_ERR_INVALID_RESPONSE.
+ */
+esp_err_t ds323x_set_aging(int8_t aging, bool *conv_started);
+
+/** @brief Start a TCXO conversion unless one is running (BSY). */
+esp_err_t ds323x_start_conv(bool *started);
 
 /** @brief DS3232 SRAM access. Returns ESP_ERR_NOT_SUPPORTED on a DS3231. */
 esp_err_t ds323x_sram_read(uint8_t addr, uint8_t *buf, size_t len);

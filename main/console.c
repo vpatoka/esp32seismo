@@ -99,11 +99,14 @@ static int cmd_status(int argc, char **argv)
         static const char *const what[] = {
             [TB_TQ_NONE] = "none, samples carry no UTC",
             [TB_TQ_RTC]  = "rtc, RTC seed without NTP",
-            [TB_TQ_NTP]  = "ntp, system clock slewed at 500 ppm max",
+            [TB_TQ_NTP]  = "ntp, system clock at the reference rate, slewed at 500 ppm max",
             [TB_TQ_PPS]  = "pps, sample count against GPS PPS",
         };
         printf("timestamps %s", what[t.quality <= TB_TQ_PPS ? t.quality : TB_TQ_NONE]);
         if (fabs(t.slew_ms) >= 0.05) printf(", slewing %+.1f ms", t.slew_ms);
+        if (t.quality != TB_TQ_PPS && t.ff_ppm != 0) {
+            printf(", carried %+.2f ms since SNTP at %+.3f ppm", t.ff_ms, t.ff_ppm);
+        }
         if (t.pps_naming_errors) printf(", PPS second renamed %lux", (unsigned long)t.pps_naming_errors);
         printf("\n");
     }
@@ -121,8 +124,20 @@ static int cmd_status(int argc, char **argv)
         printf("1 Hz ref   none (rate is nominal)\n");
     }
     if (t.rtc_enabled) {
-        printf("rtc        %s, %s, OSF %s, %.2f C\n", t.rtc_model, t.rtc_online ? "online" : "offline",
+        printf("rtc        %s, %s, OSF %s, %.2f C", t.rtc_model, t.rtc_online ? "online" : "offline",
                t.rtc_osf ? "set" : "clear", (double)t.rtc_temp_c);
+        if (t.rtc_aging_known) printf(", aging %+d (%.3f ppm/step)", t.rtc_aging, t.rtc_k);
+        printf(", %lu writes\n", (unsigned long)t.rtc_writes);
+        if (t.rtc_off_valid || t.rtc_fit_n) {
+            printf("rtc drift  ");
+            if (t.rtc_off_valid) printf("UTC - RTC %+.2f ms, ", t.rtc_off_ms);
+            if (t.rtc_fit_valid) {
+                printf("%+.4f ppm (%s), %lu samples over %.1f h, rms %.2f ms\n", t.rtc_ppm,
+                       t.rtc_ppm >= 0 ? "slow" : "fast", (unsigned long)t.rtc_fit_n, t.rtc_fit_h, t.rtc_rms_ms);
+            } else {
+                printf("fit %lu samples (6 over 6 h needed)\n", (unsigned long)t.rtc_fit_n);
+            }
+        }
     }
 
     if (g_wifi_mode == SEISMO_WIFI_AP_PROVISIONING) {

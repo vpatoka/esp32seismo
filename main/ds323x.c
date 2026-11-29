@@ -379,7 +379,7 @@ esp_err_t ds323x_read_seconds(uint8_t *sec)
     return ESP_OK;
 }
 
-esp_err_t ds323x_write_time(time_t utc)
+esp_err_t ds323x_write_time(time_t utc, int64_t *ack_mono_us)
 {
     struct tm tm;
     gmtime_r(&utc, &tm);
@@ -398,6 +398,13 @@ esp_err_t ds323x_write_time(time_t utc)
         bin2bcd((uint8_t)(year % 100)),
     };
     ESP_RETURN_ON_ERROR(xfer(w, sizeof(w), NULL, 0), TAG, "write time");
+    if (ack_mono_us) {
+        /* The countdown restarts on the seconds byte's ACK. After it come
+         * five bytes of 9 clocks and the STOP; the driver's completion
+         * latency stays in the estimate (tens of us). */
+        const int64_t tail_us = (5 * 9 + 1) * 1000000LL / I2C_BUS_HZ;
+        *ack_mono_us = esp_timer_get_time() - tail_us;
+    }
     /* The time is good again: clear OSF, keep 32 kHz and alarm flags off. */
     ESP_RETURN_ON_ERROR(modify_reg(REG_STATUS, STAT_OSF | STAT_EN32K | STAT_A2F | STAT_A1F, 0),
                         TAG, "clear OSF");
@@ -422,18 +429,32 @@ esp_err_t ds323x_get_aging(int8_t *aging)
     return ESP_OK;
 }
 
-esp_err_t ds323x_set_aging(int8_t aging)
+esp_err_t ds323x_start_conv(bool *started)
 {
-    ESP_RETURN_ON_ERROR(write_reg(REG_AGING, (uint8_t)aging), TAG, "write aging");
-
-    /* Force a TCXO conversion so the new value applies now, not at the next
-     * 64 s auto conversion. One already in flight (BSY) picks it up. */
+    /* "The user should check the status bit BSY before forcing the
+     * controller to start a new TCXO execution." */
+    *started = false;
     uint8_t st;
     ESP_RETURN_ON_ERROR(read_regs(REG_STATUS, &st, 1), TAG, "read STATUS");
-    if (!(st & STAT_BSY)) {
-        ESP_RETURN_ON_ERROR(modify_reg(REG_CTRL, CTRL_CONV, CTRL_CONV), TAG, "start CONV");
-    }
+    if (st & STAT_BSY) return ESP_OK;
+    ESP_RETURN_ON_ERROR(modify_reg(REG_CTRL, CTRL_CONV, CTRL_CONV), TAG, "start CONV");
+    *started = true;
     return ESP_OK;
+}
+
+esp_err_t ds323x_set_aging(int8_t aging, bool *conv_started)
+{
+    *conv_started = false;
+    ESP_RETURN_ON_ERROR(write_reg(REG_AGING, (uint8_t)aging), TAG, "write aging");
+    uint8_t back;
+    ESP_RETURN_ON_ERROR(read_regs(REG_AGING, &back, 1), TAG, "read back aging");
+    ESP_RETURN_ON_FALSE((int8_t)back == aging, ESP_ERR_INVALID_RESPONSE, TAG,
+                        "aging reads %+d after writing %+d", (int8_t)back, aging);
+
+    /* An automatic conversion applies the register only if the temperature
+     * changed, so a value written during one (BSY) may wait for hours. The
+     * caller retries the CONV until it starts. */
+    return ds323x_start_conv(conv_started);
 }
 
 static bool sram_range_ok(uint8_t addr, size_t len)

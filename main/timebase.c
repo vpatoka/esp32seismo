@@ -35,8 +35,11 @@
 #include "ds323x.h"
 #include "fault.h"
 #include "io_map.h"
+#include "rtc_disc.h"
+#include "nvs.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
@@ -69,11 +72,19 @@ static const char *TAG = "TIME";
 #define RATE_RESTART_LOG_US (60 * 1000000LL)   /* at most one restart warning a minute */
 
 /* RTC writes. Each write restarts the DS3231 countdown, and with it the SQW
- * phase, so the RTC is written only when it needs it: the first SNTP sync of
- * a boot, after OSF, and once a day to keep its phase near UTC (2 ppm is
- * 0.17 s a day). */
+ * phase, so the RTC is written only when it needs it. With the SQW as
+ * reference its offset to UTC is measured at every SNTP sample and the RTC
+ * is written past RTC_GROSS_US on two samples in a row (RTC_GROSS_NOW_US, a
+ * wrong second or OSF at once). Without SQW there is nothing to measure:
+ * the first SNTP sync of a boot, after OSF, and once a day (2 ppm is 0.17 s
+ * a day). */
 #define RTC_REWRITE_US     (24 * 3600 * 1000000LL)
 #define RTC_WRITE_LEAD_US  400     /* address, pointer and seconds bytes at 100 kHz */
+#define RTC_GROSS_US       20000
+#define RTC_GROSS_NOW_US   500000
+#define RTC_EDGE_FRESH_US  1500000 /* the SQW edge timed against a sample must be this recent */
+#define RTC_SEC_GUARD_US   50000   /* whole-second check only this far from an RTC boundary */
+#define RTC_NVS_NS         "rtcd"  /* aging and k, kept for a power loss that resets aging */
 
 /* SNTP sample checks. Once synced, the system clock can only have drifted by
  * the ESP crystal error since the last good sample. A bigger correction is
@@ -100,6 +111,16 @@ static esp_timer_handle_t s_rtc_timer;
 static int64_t s_rtc_last_write;        /* esp time of the last write, 0 = none this boot. Task only. */
 static int64_t s_rtc_write_t;           /* write that moved the SQW phase, 0 = handled. Task only. */
 static int64_t s_rtc_clock_read_t;      /* timestamp of the display snapshot, guarded by s_mux */
+/* Discipline, task only */
+static int64_t s_rtc_cal_s;             /* raw calendar of the last good read (OSF clear), 0 = none */
+static int64_t s_rtc_cal_t;             /* esp time of that read */
+static int     s_rtc_gross;             /* samples in a row over RTC_GROSS_US */
+static bool    s_rtc_fold;              /* the pending write removes s_rtc_off_before: fold it */
+static int64_t s_rtc_off_before;
+static bool    s_rtc_restart;           /* the pending write starts a new fit segment */
+static bool    s_conv_pending;          /* an aging write still waits for its CONV (BSY) */
+static int8_t  s_nvs_aging;             /* last saved, to restore after a power loss */
+static int32_t s_nvs_k_e6;
 
 /* Boot seed at the RTC seconds rollover. Task only, except s_seed_tick. */
 #define SEED_POLL_US       2000
@@ -220,6 +241,41 @@ static int64_t sys_offset_us(void)
 
 static inline bool model_usable(uint32_t epoch, int64_t now);
 
+/* Feed-forward without pps. The system clock runs on the esp_timer between
+ * SNTP syncs, so its offset is fixed while the real UTC - esp drifts at the
+ * ESP crystal error. The rate fit measures that crystal against the 1 Hz
+ * reference; with the SQW, the RTC's own rate from the discipline fit
+ * turns it into a rate against UTC. The drift is integrated from the last
+ * sync, so a change of the rate (or the rate fit restarting, which keeps
+ * the last value) never steps the target. Task only. */
+#define FF_MAX_PPM 200.0              /* a measured crystal error beyond this is not used */
+static int64_t s_ff_anchor;           /* s_ntp_last_us the integral started at */
+static int64_t s_ff_last_t;
+static double  s_ff_acc_us;           /* drift since the anchor */
+static double  s_ff;                  /* us per us, last valid */
+
+static double ff_target_us(int64_t now)
+{
+    portENTER_CRITICAL(&s_mux);
+    const bool ok = s_st.rate_valid && fabs(s_st.esp_ppm) < FF_MAX_PPM;
+    double ppm = s_st.esp_ppm;
+    if (s_st.ref == TB_REF_RTC && s_st.rtc_fit_valid) ppm -= s_st.rtc_ppm;   /* RTC slow: ESP faster vs UTC */
+    portEXIT_CRITICAL(&s_mux);
+    if (ok) s_ff = -ppm * 1e-6;
+    const int64_t anchor = s_ntp_last_us;
+    if (!anchor) return 0;                          /* no SNTP yet: nothing to extrapolate from */
+    if (anchor != s_ff_anchor) {                    /* a sync set the system clock: start again */
+        s_ff_anchor = anchor;
+        s_ff_last_t = anchor;
+        s_ff_acc_us = 0;
+    }
+    if (now > s_ff_last_t) {
+        s_ff_acc_us += s_ff * (double)(now - s_ff_last_t);
+        s_ff_last_t = now;
+    }
+    return s_ff_acc_us;
+}
+
 /* Move the sample clock toward UTC (PPS when it holds, else the system
  * clock), slew-limited. Called from the timebase task at least once a second. */
 static void offset_track(void)
@@ -232,14 +288,16 @@ static void offset_track(void)
     uint32_t epoch;
     acq_get_position(&n, &t_d, &epoch);
     bool stepped = false;
+    const double ffx = ff_target_us(now);
     portENTER_CRITICAL(&s_mux);
     /* With PPS the target drifts with the ESP crystal error, which the rate
      * fit measures; feed that drift forward so the ramp tracks it without lag
-     * and the holdover extrapolates it. The system clock runs on the ESP timer,
-     * so its offset is constant between SNTP syncs: no feed-forward. */
+     * and the holdover extrapolates it. Without pps the target is the system
+     * clock carried forward at the measured crystal rate (ff_target_us). */
     bool pps = s_pps_off_valid && model_usable(epoch, now);
-    double ff = pps ? s_pps_ff : 0.0;
-    int64_t target = pps ? s_pps_off_us + (int64_t)llround(s_pps_ff * (double)(now - s_pps_off_t)) : sys;
+    double ff = pps ? s_pps_ff : s_ff_anchor ? s_ff : 0.0;
+    int64_t target = pps ? s_pps_off_us + (int64_t)llround(s_pps_ff * (double)(now - s_pps_off_t))
+                         : sys + (int64_t)llround(ffx);
     int64_t cur = s_off_valid ? off_at(now) : target;
     int64_t d = target - cur;
     bool jump = !s_off_valid || llabs(d) > TB_STEP_US;
@@ -269,6 +327,8 @@ static void offset_track(void)
     s_off_t = now;
     s_off_rate = rate;
     s_st.slew_ms = (double)d / 1000.0;
+    s_st.ff_ms = pps ? 0.0 : ffx / 1000.0;
+    s_st.ff_ppm = pps ? 0.0 : -ff * 1e6;
     portEXIT_CRITICAL(&s_mux);
     if (stepped) ESP_LOGW(TAG, "System clock moved by more than %d ms: sample clock stepped", TB_STEP_US / 1000);
 }
@@ -619,6 +679,21 @@ static void rtc_schedule_write(void)
     esp_timer_start_once(s_rtc_timer, (uint64_t)wait);
 }
 
+/* Copy the fit into the status. Task only. */
+static void rtc_publish_fit(void)
+{
+    rtcd_fit_t f;
+    rtcd_fit(&f);
+    portENTER_CRITICAL(&s_mux);
+    s_st.rtc_fit_valid = f.valid;
+    s_st.rtc_ppm = f.ppm;
+    s_st.rtc_fit_n = f.n;
+    s_st.rtc_fit_h = f.span_h;
+    s_st.rtc_rms_ms = f.rms_ms;
+    s_st.rtc_k = rtcd_k();
+    portEXIT_CRITICAL(&s_mux);
+}
+
 /* Write the second that is about to start, so the seconds byte lands on the
  * boundary and the RTC's sub-second phase matches UTC. */
 static void rtc_write_now(void)
@@ -626,20 +701,172 @@ static void rtc_write_now(void)
     struct timeval tv;
     gettimeofday(&tv, NULL);
     const time_t sec = (time_t)(((int64_t)tv.tv_sec * 1000000 + tv.tv_usec + 500000) / 1000000);
-    esp_err_t err = ds323x_write_time(sec);
-    gettimeofday(&tv, NULL);
-    const int64_t done = (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
+    int64_t ack = 0;
+    esp_err_t err = ds323x_write_time(sec, &ack);
+    const bool fold = s_rtc_fold, restart = s_rtc_restart;
+    s_rtc_fold = false;
+    s_rtc_restart = false;
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "RTC write failed: %s", esp_err_to_name(err));
-        return;                    /* the next SNTP sync tries again */
+        return;                    /* the next SNTP sync measures again */
     }
+    /* The RTC second sec started at the ACK: its offset to UTC from now on. */
+    const int64_t off_new = ack + sys_offset_us() - (int64_t)sec * 1000000;
     s_rtc_last_write = esp_timer_get_time();
+    s_rtc_gross = 0;
     s_st.rtc_osf = false;
+    s_st.rtc_writes++;
     fault_clear(FAULT_RTC_LOST_POWER);
     /* The write restarted the countdown: the SQW reference phase moved. */
     if (s_st.ref == TB_REF_RTC) s_rtc_write_t = s_rtc_last_write;
-    ESP_LOGI(TAG, "RTC set from SNTP, second boundary error %+lld us",
-             (long long)(done - (int64_t)sec * 1000000));
+    if (fold) {
+        /* Both offsets are measured against the same system clock a second
+         * apart, so the step is known to the ACK estimate: the fit goes on. */
+        rtcd_fold((double)(s_rtc_off_before - off_new));
+        ESP_LOGI(TAG, "RTC rewritten: offset %+.1f -> %+.3f ms, folded into the drift fit",
+                 s_rtc_off_before / 1000.0, off_new / 1000.0);
+    } else {
+        if (restart) rtcd_restart();
+        ESP_LOGI(TAG, "RTC set from SNTP, seconds byte %+lld us from the second boundary", (long long)off_new);
+    }
+    s_st.rtc_off_ms = off_new / 1000.0;
+    s_st.rtc_off_valid = s_st.ref == TB_REF_RTC;
+    rtc_publish_fit();
+}
+
+/* UTC minus RTC from the newest SQW falling edge (the seconds rollover),
+ * right after an SNTP sample set the system clock. *sec_err is the RTC
+ * calendar's whole-second error, 0 when the read was too near a boundary
+ * to tell. False when there is no usable edge. */
+static bool rtc_measure(int64_t now, int64_t *off_us, int64_t *sec_err)
+{
+    const int64_t t_e = s_edge_t;
+    if (!t_e || now - t_e > RTC_EDGE_FRESH_US || t_e <= s_rtc_last_write) return false;
+    const int64_t sys = sys_offset_us();
+    int64_t frac = (t_e + sys) % 1000000;
+    if (frac < 0) frac += 1000000;
+    const int64_t off = frac > 500000 ? frac - 1000000 : frac;
+    *off_us = off;
+    *sec_err = 0;
+    if (s_rtc_cal_s && now - s_rtc_cal_t < 2 * RTC_CLOCK_POLL_US) {
+        const int64_t rtc_us = s_rtc_cal_t + sys - off;     /* RTC time at that read */
+        const int64_t in_sec = ((rtc_us % 1000000) + 1000000) % 1000000;
+        if (in_sec > RTC_SEC_GUARD_US && in_sec < 1000000 - RTC_SEC_GUARD_US) {
+            const int64_t expect = (rtc_us - in_sec) / 1000000;
+            *sec_err = s_rtc_cal_s - expect;
+        }
+    }
+    return true;
+}
+
+/* An SNTP sample was accepted: measure the RTC and decide on a write. */
+static void rtc_after_ntp(int64_t now)
+{
+    if (s_st.rtc_osf) {
+        s_rtc_restart = true;
+        rtc_schedule_write();
+        return;
+    }
+    if (s_st.ref != TB_REF_RTC || !s_st.ref_seen) {
+        /* No SQW to measure the phase with: the old rule. */
+        if (s_rtc_last_write == 0 || now - s_rtc_last_write > RTC_REWRITE_US) rtc_schedule_write();
+        return;
+    }
+    int64_t off, sec_err;
+    if (!rtc_measure(now, &off, &sec_err)) return;         /* next sample */
+    s_st.rtc_off_ms = off / 1000.0;
+    s_st.rtc_off_valid = true;
+    if (sec_err) {
+        ESP_LOGW(TAG, "RTC calendar %+lld s off UTC: rewriting it", (long long)sec_err);
+        s_rtc_restart = true;
+        rtc_schedule_write();
+        return;
+    }
+    rtcd_sample(now / 1e6, (double)off);
+    rtc_publish_fit();
+    const int64_t a = llabs(off);
+    bool write = a > RTC_GROSS_NOW_US;
+    if (a > RTC_GROSS_US) {
+        s_rtc_gross++;
+        write = write || s_rtc_gross >= 2;
+    } else {
+        s_rtc_gross = 0;
+    }
+    ESP_LOGI(TAG, "RTC offset %+.2f ms (UTC - RTC)%s", off / 1000.0,
+             write ? ", rewriting" : a > RTC_GROSS_US ? ", waiting for a second sample" : "");
+    if (write) {
+        s_rtc_fold = true;
+        s_rtc_off_before = off;
+        rtc_schedule_write();
+    }
+}
+
+static void rtc_nvs_save(int8_t aging, double k)
+{
+    const int32_t k_e6 = (int32_t)llround(k * 1e6);
+    if (aging == s_nvs_aging && k_e6 == s_nvs_k_e6) return;
+    nvs_handle_t h;
+    if (nvs_open(RTC_NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_i8(h, "aging", aging);
+    nvs_set_i32(h, "k_e6", k_e6);
+    if (nvs_commit(h) == ESP_OK) {
+        s_nvs_aging = aging;
+        s_nvs_k_e6 = k_e6;
+    }
+    nvs_close(h);
+}
+
+static void rtc_nvs_load(void)
+{
+    s_nvs_aging = 0;
+    s_nvs_k_e6 = (int32_t)llround(RTCD_K_DEFAULT * 1e6);
+    nvs_handle_t h;
+    if (nvs_open(RTC_NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
+    nvs_get_i8(h, "aging", &s_nvs_aging);
+    nvs_get_i32(h, "k_e6", &s_nvs_k_e6);
+    nvs_close(h);
+}
+
+static bool rtc_set_aging(int8_t to, const char *why)
+{
+    const int8_t from = s_st.rtc_aging;
+    bool conv = false;
+    esp_err_t err = ds323x_set_aging(to, &conv);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "RTC aging %+d -> %+d failed: %s", from, to, esp_err_to_name(err));
+        return false;
+    }
+    s_conv_pending = !conv;
+    portENTER_CRITICAL(&s_mux);
+    s_st.rtc_aging = to;
+    s_st.rtc_aging_known = true;
+    portEXIT_CRITICAL(&s_mux);
+    ESP_LOGI(TAG, "RTC aging %+d -> %+d (%s)%s", from, to, why, conv ? "" : ", CONV waits for BSY");
+    return true;
+}
+
+/* Once a minute: pending CONV, and the automatic aging trim. */
+static void rtc_aging_upkeep(void)
+{
+    if (!ds323x_online() || !s_st.rtc_aging_known) return;
+    if (s_conv_pending) {
+        bool started = false;
+        if (ds323x_start_conv(&started) == ESP_OK && started) s_conv_pending = false;
+    }
+    if (s_st.ref != TB_REF_RTC) return;
+    const double k_before = rtcd_k();
+    int8_t next;
+    if (rtcd_aging_due(s_st.rtc_aging, &next)) {
+        rtcd_fit_t f;
+        rtcd_fit(&f);
+        const int8_t from = s_st.rtc_aging;
+        char why[64];
+        snprintf(why, sizeof(why), "fit %+.3f ppm over %.0f h, %.3f ppm/step", f.ppm, f.span_h, rtcd_k());
+        if (rtc_set_aging(next, why)) rtcd_aging_applied(from, next);
+    }
+    if (rtcd_k() != k_before) ESP_LOGI(TAG, "RTC aging sensitivity measured: %.3f ppm per step", rtcd_k());
+    rtc_nvs_save(s_st.rtc_aging, rtcd_k());
+    rtc_publish_fit();
 }
 
 static void rtc_poll(void)
@@ -654,16 +881,20 @@ static void rtc_poll(void)
     if (ds323x_online() && ds323x_read_temp_q(&q) == ESP_OK) s_st.rtc_temp_c = q / 4.0f;
     s_st.rtc_online = ds323x_online();
     s_st.rtc_model = ds323x_model_name();
+    rtc_aging_upkeep();
 }
 
-/* A calendar snapshot for display only; it does not set either clock. */
+/* A calendar snapshot for display and for the discipline's whole-second
+ * check; it does not set either clock. */
 static void rtc_clock_poll(void)
 {
     time_t utc = 0;
     bool osf = true;
-    const bool valid = ds323x_online() && ds323x_read_time(&utc, &osf) == ESP_OK &&
-                       !osf && utc >= NTP_MIN_EPOCH && utc <= NTP_MAX_EPOCH;
+    const bool read = ds323x_online() && ds323x_read_time(&utc, &osf) == ESP_OK;
+    const bool valid = read && !osf && utc >= NTP_MIN_EPOCH && utc <= NTP_MAX_EPOCH;
     const int64_t read_t = esp_timer_get_time();
+    s_rtc_cal_s = read && !osf ? (int64_t)utc : 0;
+    s_rtc_cal_t = read_t;
     portENTER_CRITICAL(&s_mux);
     s_st.rtc_utc_s = valid ? (int64_t)utc : 0;
     s_rtc_clock_read_t = read_t;
@@ -969,9 +1200,7 @@ static void timebase_task(void *arg)
         if (s_use_rtc) {
             if (s_rtc_write_req && ds323x_online()) {
                 s_rtc_write_req = false;
-                if (s_rtc_last_write == 0 || s_st.rtc_osf || now - s_rtc_last_write > RTC_REWRITE_US) {
-                    rtc_schedule_write();
-                }
+                rtc_after_ntp(now);
             }
             if (now - last_rtc_poll > (int64_t)RTC_POLL_S * 1000000) {
                 last_rtc_poll = now;
@@ -996,6 +1225,13 @@ esp_err_t timebase_init(tb_ref_t ref, bool rising, bool use_rtc, i2c_master_bus_
     s_st.rtc_enabled = use_rtc && bus;
     s_use_rtc = s_st.rtc_enabled;
     fault_raise(FAULT_NO_TIME);
+    if (ref == TB_REF_RTC && rising) {
+        /* The rate fit works on either edge, the RTC phase only on the
+         * rollover, which is the falling edge on the DS3231. */
+        rising = false;
+        s_st.ref_rising = false;
+        ESP_LOGI(TAG, "SQW: falling edge (DS3231 seconds rollover), ref_edge ignored");
+    }
 
     if (s_use_rtc) {
         const esp_timer_create_args_t wr = { .callback = rtc_timer_cb, .name = "rtc_wr" };
@@ -1006,6 +1242,17 @@ esp_err_t timebase_init(tb_ref_t ref, bool rising, bool use_rtc, i2c_master_bus_
             s_st.rtc_online = true;
             s_st.rtc_model = ds323x_model_name();
             rtc_seed_begin();          /* the task finishes it at the seconds rollover */
+            rtc_nvs_load();
+            rtcd_init(s_nvs_k_e6 / 1e6);
+            int8_t aging;
+            if (ds323x_get_aging(&aging) == ESP_OK) {
+                s_st.rtc_aging = aging;
+                s_st.rtc_aging_known = true;
+                /* A power loss resets the register to 0 and sets OSF. */
+                if (s_st.rtc_osf && aging == 0 && s_nvs_aging != 0) rtc_set_aging(s_nvs_aging, "restored after OSF");
+                ESP_LOGI(TAG, "RTC aging %+d, %.3f ppm per step", s_st.rtc_aging, rtcd_k());
+            }
+            s_st.rtc_k = rtcd_k();
         } else {
             fault_raise(FAULT_RTC_MISSING);
         }

@@ -778,18 +778,26 @@ static esp_err_t api_status_handler(httpd_req_t *req)
     num(temp, sizeof(temp), tb.rtc_online ? tb.rtc_temp_c : NAN, 2);
     char rtc_utc[24] = "null";
     if (tb.rtc_utc_s) snprintf(rtc_utc, sizeof(rtc_utc), "%lld", (long long)tb.rtc_utc_s);
+    char roff[24], rppm[24], rrms[24], rfh[24], rk[24], raging[8] = "null";
+    num(roff, sizeof(roff), tb.rtc_off_valid ? tb.rtc_off_ms : NAN, 3);
+    num(rppm, sizeof(rppm), tb.rtc_fit_valid ? tb.rtc_ppm : NAN, 4);
+    num(rrms, sizeof(rrms), tb.rtc_fit_n >= 3 ? tb.rtc_rms_ms : NAN, 2);
+    num(rfh, sizeof(rfh), tb.rtc_fit_n >= 3 ? tb.rtc_fit_h : NAN, 1);
+    num(rk, sizeof(rk), tb.rtc_k > 0 ? tb.rtc_k : NAN, 3);
+    if (tb.rtc_aging_known) snprintf(raging, sizeof(raging), "%d", tb.rtc_aging);
 
-    char buf[1400];
+    char buf[1700];
     int n = snprintf(buf, sizeof(buf),
         "{\"ok\":true,\"api\":%d,"
         "\"fw\":\"%s\",\"idf\":\"%s\",\"uptime\":%lld,\"heap\":%lu,\"heap_min\":%lu,"
         "\"station\":\"%s\",\"network\":\"%s\",\"utc_ms\":%lld,"
         "\"time\":{\"valid\":%s,\"src\":\"%s\",\"ntp_syncs\":%lu,\"ntp_age\":%lld,\"ntp_rejected\":%lu,"
-        "\"quality\":\"%s\",\"slew_ms\":%.3f,\"pps_naming_errors\":%lu},"
+        "\"quality\":\"%s\",\"slew_ms\":%.3f,\"ff_ms\":%.3f,\"ff_ppm\":%.4f,\"pps_naming_errors\":%lu},"
         "\"ref\":{\"type\":\"%s\",\"edge\":\"%s\",\"seen\":%s,\"edges\":%lu,\"age_ms\":%lld,"
         "\"rate_valid\":%s,\"fs\":%s,\"adc_ppm\":%s,\"esp_ppm\":%s,"
         "\"rate_sigma_ppm\":%s,\"rate_points\":%lu,\"rate_rejects\":%lu},"
-        "\"rtc\":{\"enabled\":%s,\"online\":%s,\"model\":\"%s\",\"osf\":%s,\"temp\":%s,\"utc_s\":%s},"
+        "\"rtc\":{\"enabled\":%s,\"online\":%s,\"model\":\"%s\",\"osf\":%s,\"temp\":%s,\"utc_s\":%s,"
+        "\"off_ms\":%s,\"ppm\":%s,\"fit_n\":%lu,\"fit_h\":%s,\"rms_ms\":%s,\"aging\":%s,\"k\":%s,\"writes\":%lu},"
         "\"wifi\":{\"mode\":\"%s\",\"up\":%s,\"ssid\":\"%s\",\"rssi\":%d,\"ch\":%d,\"band\":\"%s\","
         "\"ip\":\"%s\",\"ip6\":\"%s\"},"
         "\"faults\":%lu,\"class_a\":%s,\"ota\":\"%s\",\"ota_busy\":%s",
@@ -799,13 +807,14 @@ static esp_err_t api_status_handler(httpd_req_t *req)
         g_config.station, g_config.network, (long long)(utc_us / 1000),
         tb.time_valid ? "true" : "false", tb.time_src, (unsigned long)tb.ntp_syncs, (long long)tb.ntp_age_s,
         (unsigned long)tb.ntp_rejected,
-        timebase_tq_name(tb.quality), tb.slew_ms, (unsigned long)tb.pps_naming_errors,
+        timebase_tq_name(tb.quality), tb.slew_ms, tb.ff_ms, tb.ff_ppm, (unsigned long)tb.pps_naming_errors,
         timebase_ref_name(tb.ref), tb.ref_rising ? "rise" : "fall", tb.ref_seen ? "true" : "false",
         (unsigned long)tb.ref_edges, (long long)tb.ref_age_ms,
         tb.rate_valid ? "true" : "false", fsm, appm, espm,
         sigm, (unsigned long)tb.rate_points, (unsigned long)tb.rate_rejects,
         tb.rtc_enabled ? "true" : "false", tb.rtc_online ? "true" : "false", tb.rtc_model,
         tb.rtc_osf ? "true" : "false", temp, rtc_utc,
+        roff, rppm, (unsigned long)tb.rtc_fit_n, rfh, rrms, raging, rk, (unsigned long)tb.rtc_writes,
         g_wifi_mode == SEISMO_WIFI_AP_PROVISIONING ? "ap" : "sta",
         g_wifi_connected ? "true" : "false", ssid, rssi, ch, ch > 14 ? "5" : ch ? "2.4" : "",
         g_ip_address, ip6,
