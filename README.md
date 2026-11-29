@@ -86,7 +86,7 @@ The infrastructure (WiFi on 2.4 and 5 GHz, captive portal, OTA with rollback, US
 - **Hardware edge capture** (opt-in): DRDY and the 1 Hz edge latched by an MCPWM timer, free of interrupt jitter
 - **Mains frequency** (opt-in, `mains=1`): 60 Hz zero-cross on GPIO3, timed on the same capture timer, with grid time error, dip counting and a storm breaker that keeps a noisy input away from acquisition
 - **Up to 44 minutes of history** at 100 SPS in PSRAM, with catch-up reads for a recorder that fell behind
-- **Tuning page**: live drum-recorder trace, per-channel readouts in counts, µV, mV and µm/s, a noise spectrum, settings, bench tests
+- **Tuning page**: live drum-recorder trace, per-channel readouts in counts, µV, mV and µm/s, a noise spectrum (under Noise diagnostics), settings, bench tests
 - **Bench tests** without a soldering iron: shorted inputs, test levels, offset zero, filter sync
 - **WiFi** on 2.4 and 5 GHz, IPv4 and IPv6, open setup AP with a captive portal
 - **OTA**: upload a `.bin` from the browser or curl, header checks before erase, rollback if the new image fails its self-test
@@ -271,7 +271,9 @@ C only, native IDF APIs, no Arduino, no managed components.
 ### Web Page
 
 - A drum-recorder trace of both channels, plus readouts in counts, µV at the ADC, mV at the amplifier and µm/s of ground velocity.
-- A noise spectrum, with panels for settings, bench tests, firmware updates and the log.
+- A mains panel with the DS3231 and TLV3501 clocks and a 10-minute deviation chart.
+- The noise spectrum sits in the collapsed Noise diagnostics panel and is computed only while open.
+- Panels for settings, bench tests, firmware updates and the log.
 - The page is one file with no external resources, and it shows the curl hints even with scripts off.
 
 ### HTTP API and curl

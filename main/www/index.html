@@ -152,8 +152,13 @@ progress{width:220px;height:10px}
   <p class="cap" id="mainscap">0 mHz = 60.000 Hz. Waiting for station readings.</p>
 </section>
 
-<div class="spec"><canvas id="spec" aria-label="Noise spectrum, both channels"></canvas></div>
-<p class="cap" id="speccap">Power spectral density of the last stretch of data, Hann window. With the inputs shorted this is the ADC floor; with the amplifier connected it is the station floor.</p>
+<details id="p-noise">
+  <summary>Noise diagnostics</summary>
+  <div class="panel">
+    <div class="spec"><canvas id="spec" aria-label="Noise spectrum, both channels"></canvas></div>
+    <p class="cap" id="speccap">Power spectral density of the last stretch of data, Hann window. With the inputs shorted this is the ADC floor; with the amplifier connected it is the station floor.</p>
+  </div>
+</details>
 
 <details id="p-acq">
   <summary>Acquisition<span id="acqsum"></span></summary>
@@ -667,11 +672,12 @@ $('reboot').onclick=function(){if(confirm('Reboot the station? Recording stops f
   xhr('POST','/api/reboot','',function(){setTimeout(function(){location.reload();},12000);},'application/x-www-form-urlencoded');};
 window.addEventListener('resize',function(){S.dirty=true;drawMains();});
 
-var lastSpec=0;
+var lastSpec=0,noisePanel=$('p-noise');
+noisePanel.addEventListener('toggle',function(){if(this.open)lastSpec=-Infinity;});
 function frame(t){
   if(!$('pause').checked){
     if(S.dirty){drawDrum();S.dirty=false;}
-    if(t-lastSpec>2000){drawSpec();lastSpec=t;}
+    if(noisePanel.open&&t-lastSpec>2000){drawSpec();lastSpec=t;}
   }
   requestAnimationFrame(frame);
 }

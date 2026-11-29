@@ -199,7 +199,7 @@ Clip points for a geophone at 28.8 V/(m/s) (the usual figure for a 375 to 380 Ω
 | 1000 | 10 mV | 0.35 mm/s |
 | 2208 (max) | 4.5 mV | 0.16 mm/s |
 
-Start at 1000. After the noise survey at the site, raise it only if the quiet-night background at the ADC sits less than about 10 dB above the shorted-input floor (Step A, noise spectrum on the web page). Lower it if local events you care about clip.
+Start at 1000. After the noise survey at the site, raise it only if the quiet-night background at the ADC sits less than about 10 dB above the shorted-input floor (Step A, the noise spectrum under Noise diagnostics on the web page). Lower it if local events you care about clip.
 
 Keep `chN_pga` at 1. Any PGA gain makes the ADC clip before the amplifier does: PGA 2 caps the amplifier output at about 6 V.
 
