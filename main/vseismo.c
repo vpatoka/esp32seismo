@@ -43,6 +43,7 @@
 #include "esp_app_desc.h"
 #include "esp_clk_tree.h"
 #include "esp_event.h"
+#include "esp_flash.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -64,6 +65,7 @@
 #include "event_log.h"
 #include "fault.h"
 #include "io_map.h"
+#include "status_led.h"
 #include "timebase.h"
 #include "web_server.h"
 
@@ -93,7 +95,42 @@ static esp_timer_handle_t s_ota_deadline;
 
 static rmt_channel_handle_t s_led_chan;
 static rmt_encoder_handle_t s_led_enc;
-static uint32_t s_led_rgb = 0xFFFFFFFF;
+static uint32_t s_led_rgb = 0xFFFFFFFF;    /* last colour sent, 0xFFFFFFFF = resend */
+static volatile uint8_t s_led_mode;       /* led_order_t, from the setting */
+static bool s_led_auto_rgb;               /* what auto decided from the flash size */
+static uint32_t s_led_flash_mb;
+static volatile uint32_t s_led_test_ticks;   /* 50 ms ticks left in a colour test */
+#define LED_TEST_TICKS 70                 /* 1 s red, 1 s green, 1 s blue, 0.5 s off */
+
+const char *led_order_name(uint8_t mode)
+{
+    static const char *const n[] = { "auto", "grb", "rgb" };
+    return mode < 3 ? n[mode] : "auto";
+}
+
+void status_led_set_mode(uint8_t mode)
+{
+    s_led_mode = mode < 3 ? mode : LED_ORDER_AUTO;
+    s_led_rgb = 0xFFFFFFFF;               /* resend the current colour in the new order */
+}
+
+uint8_t status_led_mode(void) { return s_led_mode; }
+
+bool status_led_rgb(void)
+{
+    return s_led_mode == LED_ORDER_RGB || (s_led_mode == LED_ORDER_AUTO && s_led_auto_rgb);
+}
+
+uint32_t status_led_flash_mb(void) { return s_led_flash_mb; }
+
+void status_led_test(void) { s_led_test_ticks = LED_TEST_TICKS; }
+
+/* Process faults that mean "recording, but a peripheral needs a look". A
+ * missing ADC has its own pattern, clipping is the signal, not the
+ * hardware, and no SNTP yet has the cyan one. */
+#define FAULT_DEGRADED_MASK (FAULT_RTC_MISSING | FAULT_RTC_LOST_POWER | FAULT_I2C_RECOVERED | \
+                             FAULT_REF_LOST | FAULT_ADC_CRC | FAULT_ADC_OVERRUN | FAULT_ADC_STATUS | \
+                             FAULT_MAINS_STORM)
 
 #define RGB(r, g, b) (((uint32_t)(r) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(b))
 #define LB STATUS_LED_BRIGHTNESS
@@ -108,6 +145,14 @@ static uint32_t s_led_rgb = 0xFFFFFFFF;
 
 static esp_err_t led_init(void)
 {
+    /* auto: the Waveshare ESP32-C5-WIFI6-KIT has 32 MB of flash and an R, G, B
+     * pixel; DevKitC-1 variants have 16 MB or less and a WS2812 (G, R, B). */
+    uint32_t sz = 0;
+    if (esp_flash_get_physical_size(NULL, &sz) == ESP_OK) s_led_flash_mb = sz >> 20;
+    s_led_auto_rgb = s_led_flash_mb >= LED_AUTO_RGB_FLASH_MB;
+    ESP_LOGI(TAG, "Status LED: %s colour order (setting %s; %lu MB flash, %s board)",
+             status_led_rgb() ? "R,G,B" : "G,R,B", led_order_name(s_led_mode),
+             (unsigned long)s_led_flash_mb, s_led_auto_rgb ? "Waveshare-type" : "DevKitC-type");
     const rmt_tx_channel_config_t ch = {
         .gpio_num = STATUS_LED_GPIO,
         .clk_src = RMT_CLK_SRC_DEFAULT,
@@ -131,12 +176,13 @@ static void led_set(uint32_t rgb)
 {
     if (!s_led_chan || rgb == s_led_rgb) return;
     s_led_rgb = rgb;
-    static uint8_t grb[3];
-    grb[0] = (uint8_t)(rgb >> 8);
-    grb[1] = (uint8_t)(rgb >> 16);
-    grb[2] = (uint8_t)rgb;
+    static uint8_t px[3];
+    const uint8_t r = (uint8_t)(rgb >> 16), g = (uint8_t)(rgb >> 8);
+    px[0] = status_led_rgb() ? r : g;
+    px[1] = status_led_rgb() ? g : r;
+    px[2] = (uint8_t)rgb;
     const rmt_transmit_config_t tx = { .loop_count = 0 };
-    rmt_transmit(s_led_chan, s_led_enc, grb, sizeof(grb), &tx);
+    rmt_transmit(s_led_chan, s_led_enc, px, sizeof(px), &tx);
 }
 
 static void led_task(void *arg)
@@ -145,7 +191,11 @@ static void led_task(void *arg)
     TickType_t last = xTaskGetTickCount();
     uint32_t tick = 0;                         /* 50 ms ticks */
     for (;;) {
-        if (!s_led_override) {
+        if (!s_led_override && s_led_test_ticks) {
+            const uint32_t k = LED_TEST_TICKS - s_led_test_ticks;
+            led_set(k < 20 ? C_RED : k < 40 ? C_GREEN : k < 60 ? C_BLUE : C_OFF);
+            s_led_test_ticks--;
+        } else if (!s_led_override) {
             uint32_t p20 = tick % 20;
             bool blip = (p20 == 0 || p20 == 1 || p20 == 4 || p20 == 5);
             tb_status_t tb;
@@ -155,6 +205,7 @@ static void led_task(void *arg)
             else if (fault_active())                             c = C_RED;
             else if (g_wifi_mode == SEISMO_WIFI_AP_PROVISIONING) c = ((tick / 2) & 1) ? C_BLUE : C_OFF;
             else if (fault_get_mask() & FAULT_ADC_MISSING)       c = blip ? C_RED : C_OFF;
+            else if (fault_get_mask() & FAULT_DEGRADED_MASK)     c = blip ? C_AMBER : C_OFF;
             else if (!g_wifi_connected)                          c = ((tick / 4) & 1) ? C_AMBER : C_OFF;
             else if (tb.ntp_syncs > 0)                           c = blip ? C_GREEN : C_OFF;
             else                                                 c = blip ? C_CYAN : C_OFF;

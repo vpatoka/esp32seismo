@@ -218,6 +218,7 @@ progress{width:220px;height:10px}
     <div class="row">
       <button data-cmd="sync">Sync both channel filters</button>
       <button data-cmd="restart">Restart acquisition</button>
+      <button data-cmd="led_test">LED colour test</button>
       <span class="msg" id="benchmsg"></span>
     </div>
     <p class="cap">Input switching is not saved. Restarting acquisition or rebooting puts both channels back on their inputs.</p>
@@ -234,6 +235,9 @@ progress{width:220px;height:10px}
       <label class="f"><span>Require login</span><input type="checkbox" name="login"></label>
       <label class="f"><span>User</span><input name="user" autocomplete="username"></label>
       <label class="f"><span>New password</span><input name="pass" type="password" autocomplete="new-password"><em>Leave empty to keep the current one</em></label>
+      <label class="f"><span>Status LED colour order</span><select name="led_order">
+        <option value="auto">Auto, from the board (default)</option><option value="grb">G, R, B (WS2812, DevKitC-1)</option><option value="rgb">R, G, B (Waveshare)</option></select>
+        <em id="ledinfo">Applies at once. Use the LED test under Bench tests to check.</em></label>
     </div>
     <div class="row"><button class="primary" data-save="p-net">Save network settings</button>
       <a href="/portal">Change WiFi network</a><span class="msg" data-msg="p-net"></span></div>
@@ -670,6 +674,8 @@ function hwRows(s){
     ['Internal RAM',kb(m.int_free)+' free of '+kb(m.int_total)+', lowest '+kb(m.int_min)+', largest block '+kb(m.int_largest)],
     ['PSRAM',m.psram_total?kb(m.psram_free)+' free of '+kb(m.psram_total)+', lowest '+kb(m.psram_min):'none'],
     ['Stack free','acq '+k.acq+', timebase '+k.timebase+', httpd '+k.httpd+', tcpip '+k.tcpip+', wifi '+k.wifi+' bytes']];
+  if(h.led)rows.push(['Status LED',(h.led.order==='rgb'?'R, G, B':'G, R, B')+' order, setting '+h.led.setting+
+    (h.led.flash_mb?', '+h.led.flash_mb+' MB flash ('+(h.led.flash_mb>=32?'Waveshare-type':'DevKitC-type')+' board)':'')]);
   if(s.wifi.mode!=='ap')rows.push(['Radio',(r.up?r.phy+', AP '+r.bssid+', ':'')+'TX max '+fmt(r.tx_power_dbm,1)+' dBm, '+
     r.disconnects+' disconnects since boot'+(r.disconnects?' (last reason '+r.last_reason+')':'')]);
   return rows;
@@ -700,7 +706,7 @@ function loadConfig(){
   xhr('GET','/api/config',null,function(err,c){if(err||!c)return;S.cfg=c;
     var set=function(n,v){var el=document.querySelector('[name="'+n+'"]');if(!el)return;
       if(el.type==='checkbox')el.checked=!!v;else el.value=v;};
-    ['clk_src','clk_hz','osr','decim','taps','station','network','ref','ref_edge','rtc','capture','hostname','port','login','user'].forEach(function(k){set(k,c[k]);});
+    ['clk_src','clk_hz','osr','decim','taps','station','network','ref','ref_edge','rtc','capture','hostname','port','login','user','led_order'].forEach(function(k){set(k,c[k]);});
     c.ch.forEach(function(ch,i){for(var k in ch)set('ch'+i+'_'+k,ch[k]);$('k'+i).textContent=ch.name;});
   });
 }
@@ -722,7 +728,7 @@ function cmd(o,el){
   el.textContent='Sending…';el.className='msg';
   xhr('POST','/api/acq/cmd',form(o),function(err,d){
     if(err){msg(el,err,false);return;}
-    msg(el,o.cmd==='zero'?'Offset trim set to '+d.ocal+' counts and saved.':o.cmd==='mux'?'Input switched.':o.cmd==='sync'?'Filters synced.':'Acquisition restarted.',true);
+    msg(el,o.cmd==='zero'?'Offset trim set to '+d.ocal+' counts and saved.':o.cmd==='mux'?'Input switched.':o.cmd==='sync'?'Filters synced.':o.cmd==='led_test'?'Watch the board LED: red, green, blue, 1 s each. If red and green are swapped, change the LED colour order under Network.':'Acquisition restarted.',true);
     if(o.cmd==='zero')loadConfig();
   },'application/x-www-form-urlencoded');
 }

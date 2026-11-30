@@ -121,7 +121,7 @@ ESP32-C5-DevKitC-1-N8R8: single-core RISC-V, 8 MB flash, 8 MB PSRAM.
 | LEDC clock to CLKIN (optional) | 7 | SDA (CLKIN after the clock mod), through carrier JP1 3-4 |
 | 1 Hz reference (GPS PPS or DS3231 SQW) | 23 | |
 | I2C SDA / SCL (DS3231, optional) | 4 / 5 | |
-| RGB LED / BOOT button | 27 / 28 | on board |
+| RGB LED / BOOT button | 27 / 28 | on board (colour order per board, see "Status LED") |
 
 - Never touched: 13/14 (USB JTAG), 15 (PSRAM CS) and 16 to 22 (flash and PSRAM).
 - GPIO 11/12 (UART0, the DevKit's second USB port) are left free. Data leaves over WiFi through `/api/wave`.
@@ -316,6 +316,23 @@ vseismo> sync
 |---|---|---|
 | A | Abnormal reset, I2C init, task init | Latched until reboot, solid red LED, blocks the OTA self-test |
 | Process | ADC missing, RTC missing or lost power, I2C recovered, 1 Hz reference lost, CRC errors, overruns, clipping, no wall-clock time, ADC reset or resynced on its own, mains input switched off by the storm breaker | Web page and log, clear when the cause clears |
+
+### Status LED
+
+Green means every peripheral is fine; red means something needs attention. One pattern at a time, the first that applies:
+
+| State | LED |
+|---|---|
+| Firmware upload in progress | magenta, fast blink |
+| Class A fault | red, steady |
+| WiFi setup portal | blue, blink |
+| ADC missing | red, double blip |
+| Degraded: 1 Hz reference lost, RTC missing or lost power, I2C recovered, ADC CRC errors, overruns or self-reset, mains storm | amber, double blip |
+| WiFi down | amber, slow blink |
+| Waiting for the first SNTP sync | cyan, double blip |
+| All good | green, double blip (heartbeat) |
+
+Clipping doesn't change the LED: it's the signal, not the hardware. Boards fit different pixels: the DevKitC-1's WS2812 takes G, R, B, the Waveshare ESP32-C5-WIFI6-KIT's takes R, G, B. `led_order=auto` (the default) picks by the flash size (32 MB or more is the Waveshare); `grb` or `rgb` sets it by hand. `cmd=led_test` (the LED colour test button under Bench tests) shows red, green and blue for 1 s each to check.
 
 A missing ADC is deliberately a process fault, so a bare DevKit can still take firmware updates.
 

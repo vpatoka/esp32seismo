@@ -121,6 +121,9 @@ const char *wifi_band_name(uint8_t b);   /* "auto", "2g", "5g" */
  * the mains module keeps its whole config on an OTA rollback. config_load()
  * reads it, config_set_kv() stages it, config_commit() writes it. */
 #define NVS_KEY_MAINS          "mains"
+/* "led_order" (u8: 0 auto, 1 grb, 2 rgb) the same way, for the same reason.
+ * It takes effect at once, no reboot. See status_led.h. */
+#define NVS_KEY_LED            "led_order"
 
 /** @brief Stored mains setting, as loaded at boot or last committed. */
 bool      config_mains_enabled(void);
@@ -128,7 +131,8 @@ bool      config_mains_enabled(void);
 /* ── Settings by name ─────────────────────────────────────────────────────
  * One code path for the HTTP API, config import and the USB console.
  * General keys: hostname, port, login, user, pass, station, network,
- *   clk_src, clk_hz, osr, decim, taps, ref, ref_edge, rtc, capture, mains
+ *   clk_src, clk_hz, osr, decim, taps, ref, ref_edge, rtc, capture, mains,
+ *   wifi_band, led_order
  * Per channel (N = 0 or 1): chN_name, chN_pga, chN_phase, chN_gcal,
  *   chN_ocal, chN_div, chN_amp, chN_sens
  * WiFi (import and console only): wifi_ssid, wifi_pass

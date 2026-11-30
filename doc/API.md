@@ -15,7 +15,7 @@ The API is the product. The web page is one client of it, and it gets no private
 | GET | `/api/status` | Firmware, time, 1 Hz reference, RTC, WiFi, faults, OTA state |
 | GET | `/api/acq` | Acquisition state and per-channel statistics |
 | GET | `/api/wave?since=SEQ&max=N&order=newest\|oldest` | Output samples from `SEQ` on (N up to 1000, default 400; order default newest) |
-| POST | `/api/acq/cmd` | `cmd=sync`, `cmd=restart`, `cmd=mux&ch=N&mode=...`, `cmd=zero&ch=N` |
+| POST | `/api/acq/cmd` | `cmd=sync`, `cmd=restart`, `cmd=mux&ch=N&mode=...`, `cmd=zero&ch=N`, `cmd=led_test` |
 | GET / POST | `/api/config` | Read or change settings |
 | GET | `/api/config/export` | Settings as `key=value` text |
 | POST | `/api/config/import` | Apply a settings file (all or nothing) |
@@ -105,6 +105,7 @@ The top-level `heap` and `heap_min` add internal RAM and PSRAM together. Use `hw
 | `radio.tx_power_dbm` | dBm | Configured maximum transmit power |
 | `radio.disconnects`, `radio.last_reason` | | Station disconnects since boot, and the IDF `wifi_err_reason_t` code of the last one (0 = none yet) |
 | `stack_free.*` | bytes | Least free stack each task has had since boot (0 = task not running; `mains` is 0 unless `mains=1`) |
+| `led.order`, `led.setting`, `led.flash_mb` | , , MB | Status LED colour order in use (`grb` or `rgb`), the `led_order` setting, and the physical flash size `auto` went by: 32 MB or more means a Waveshare-type board (`rgb`), less a DevKitC-type (`grb`) |
 
 ## /api/status: mains
 
@@ -268,6 +269,7 @@ curl 'http://vseismo/api/wave?since=118000&max=1000&order=oldest'
 | `capture` | `isr` (default), `mcpwm` | Reboot. How DRDY and 1 Hz reference edges are timed. `isr`: a GPIO interrupt reads esp_timer, about 10 µs of jitter under WiFi load. `mcpwm`: one MCPWM capture timer latches both edges in hardware at 6.25 ns, kept as µs (0.3 µs rms rounding). If the capture timer can't be set up, the station falls back to `isr`; `/api/acq` `capture` shows what is in use. |
 | `mains` | 0 (default), 1 | Reboot. Mains zero-cross on GPIO3, see `/api/status: mains`. Stored in its own NVS key, not in the config blob, so firmware without it keeps its whole config on an OTA rollback. Factory reset clears it. |
 | `wifi_band` | `auto` (default), `2g`, `5g` | Reboot. Station band: `auto` scans both and joins the strongest AP for the SSID; `5g` keeps the radio off 2.4 GHz (quieter next to the analog front end); `2g` the reverse. With `5g` and no 5 GHz AP the station never connects: hold BOOT 6 s (forget WiFi), which also sets it back to `auto`. The setup portal's own AP always stays on 2.4 GHz. |
+| `led_order` | `auto` (default), `grb`, `rgb` | Immediate. Colour byte order of the on-board status LED. The DevKitC-1's WS2812 takes G, R, B; the Waveshare ESP32-C5-WIFI6-KIT's pixel takes R, G, B, so the same bytes look green on one and red on the other. `auto` picks by the flash chip's real size (32 MB or more: Waveshare, `rgb`). Stored in its own NVS key like `mains`. Check with `cmd=led_test`. |
 | `refsub`, `refsub_tc`, `refsub_gate` | any | Accepted and ignored. The 1 Hz template subtraction of earlier builds was removed; the keys stay so older exported settings import |
 | `chN_name` | 1-7 characters | Immediate |
 | `chN_pga` | 1, 2, 4 .. 128 | Restarts acquisition |
@@ -290,7 +292,10 @@ curl -d cmd=mux -d ch=0 -d mode=short http://vseismo/api/acq/cmd   # ADC noise f
 curl -d cmd=zero -d ch=0 http://vseismo/api/acq/cmd                # fold the mean into OCAL, save
 curl -d cmd=mux -d ch=0 -d mode=normal http://vseismo/api/acq/cmd
 curl -d cmd=sync http://vseismo/api/acq/cmd
+curl -d cmd=led_test http://vseismo/api/acq/cmd                    # LED red, green, blue, 1 s each
 ```
+
+`led_test` works at any time. If the LED shows green first, red and green are swapped: set `led_order` the other way.
 
 `sync`, `mux` and `zero` need running acquisition: while the ADC is missing they return `"ok":false` with `acquisition not running`. A `sync` or `mux` still queued when acquisition restarts is dropped. `mux` isn't saved. While a channel is off `normal`, `/api/acq` shows it and every output sample of that channel carries wave flag bit 4 (CH0) or 5 (CH1), so a recorder can mark or drop it. `zero` assumes the chip subtracts OCAL from each result, as the ADS131M02 datasheet describes. Confirm the sign once on the bench: after `zero`, the shorted-input mean should land near 0, not double.
 

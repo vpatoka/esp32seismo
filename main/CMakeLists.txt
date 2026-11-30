@@ -45,6 +45,7 @@ idf_component_register(
         console
     PRIV_REQUIRES
         esp_driver_pcnt
+        spi_flash
 )
 
 if(VSEISMO_MAINS_PCNT_DIAG)

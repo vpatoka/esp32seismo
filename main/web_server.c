@@ -21,6 +21,7 @@
 #include "fault.h"
 #include "io_map.h"
 #include "mains.h"
+#include "status_led.h"
 #include "timebase.h"
 
 #include <math.h>
@@ -63,16 +64,20 @@ static SemaphoreHandle_t s_cfg_mutex;
  * the lock drops whatever an abandoned session left behind. */
 static uint8_t s_mains_stored;            /* NVS value, 0 = off */
 static int8_t  s_mains_staged = -1;       /* -1 = nothing staged */
+static uint8_t s_led_stored;              /* led_order_t, 0 = auto */
+static int8_t  s_led_staged = -1;
 
 void config_lock(void)
 {
     if (s_cfg_mutex) xSemaphoreTake(s_cfg_mutex, portMAX_DELAY);
     s_mains_staged = -1;
+    s_led_staged = -1;
 }
 
 void config_unlock(void)
 {
     s_mains_staged = -1;
+    s_led_staged = -1;
     if (s_cfg_mutex) xSemaphoreGive(s_cfg_mutex);
 }
 
@@ -208,6 +213,9 @@ esp_err_t config_load(void)
      * affects the blob above. */
     uint8_t mains = 0;
     if (nvs_get_u8(nvs, NVS_KEY_MAINS, &mains) == ESP_OK && mains <= 1) s_mains_stored = mains;
+    uint8_t led = LED_ORDER_AUTO;
+    if (nvs_get_u8(nvs, NVS_KEY_LED, &led) == ESP_OK && led <= LED_ORDER_RGB) s_led_stored = led;
+    status_led_set_mode(s_led_stored);
     nvs_close(nvs);
     config_sanitize();
     ESP_LOGI(TAG, "Config loaded: host=%s clk=%s osr=%u decim=%u ref=%s wifi=%s",
@@ -623,6 +631,11 @@ esp_err_t config_set_kv(seismo_config_t *c, const char *key, const char *v,
         if (!parse_bool(v, &b)) { *err = "mains: 0 or 1"; goto bad; }
         if (mains_effective() != b) *reboot = true;
         s_mains_staged = (int8_t)b;
+    } else if (strcmp(key, "led_order") == 0) {
+        int8_t m = -1;
+        for (uint8_t i = 0; i <= LED_ORDER_RGB; i++) if (strcmp(v, led_order_name(i)) == 0) m = (int8_t)i;
+        if (m < 0) { *err = "led_order: auto, grb or rgb"; goto bad; }
+        s_led_staged = m;
     } else if (allow_wifi && strcmp(key, "wifi_ssid") == 0) {
         if (!v[0] || strlen(v) > 32) { *err = "wifi_ssid: 1-32 bytes"; goto bad; }
         if (strcmp(v, c->wifi_ssid) != 0) *reboot = true;
@@ -672,6 +685,23 @@ esp_err_t config_commit(const seismo_config_t *c, bool acq_changed)
         }
     }
     s_mains_staged = -1;
+    if (err == ESP_OK && s_led_staged >= 0 && (uint8_t)s_led_staged != s_led_stored) {
+        nvs_handle_t nvs;
+        esp_err_t e = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+        if (e == ESP_OK) {
+            e = nvs_set_u8(nvs, NVS_KEY_LED, (uint8_t)s_led_staged);
+            if (e == ESP_OK) e = nvs_commit(nvs);
+            nvs_close(nvs);
+        }
+        if (e == ESP_OK) {
+            s_led_stored = (uint8_t)s_led_staged;
+            status_led_set_mode(s_led_stored);
+            ESP_LOGI(TAG, "led_order=%s saved and applied", led_order_name(s_led_stored));
+        } else {
+            ESP_LOGE(TAG, "led_order save: %s", esp_err_to_name(e));
+        }
+    }
+    s_led_staged = -1;
     if (err == ESP_OK) {
         ESP_LOGI(TAG, "Config updated: clk=%s %lu Hz osr=%u decim=%u taps=%u pga=%u/%u%s",
                  s_clk_names[g_config.clk_src], (unsigned long)g_config.clk_hz, g_config.osr,
@@ -696,14 +726,15 @@ int config_export_text(char *out, size_t cap)
         "hostname=%s\nport=%u\nlogin=%u\nuser=%s\n"
         "station=%s\nnetwork=%s\n"
         "clk_src=%s\nclk_hz=%lu\nosr=%u\ndecim=%u\ntaps=%u\n"
-        "ref=%s\nref_edge=%s\nrtc=%u\ncapture=%s\nmains=%u\nwifi_band=%s\n",
+        "ref=%s\nref_edge=%s\nrtc=%u\ncapture=%s\nmains=%u\nwifi_band=%s\nled_order=%s\n",
         SEISMO_API_VERSION, app->version,
         g_config.hostname, g_config.http_port, g_config.weblogin_enabled, g_config.username,
         g_config.station, g_config.network,
         s_clk_names[g_config.clk_src], (unsigned long)g_config.clk_hz, g_config.osr,
         g_config.decim, g_config.taps,
         timebase_ref_name((tb_ref_t)g_config.ref), g_config.ref_rising ? "rise" : "fall", g_config.rtc,
-        capture_name(g_config.capture), s_mains_stored, wifi_band_name(g_config.wifi_band));
+        capture_name(g_config.capture), s_mains_stored, wifi_band_name(g_config.wifi_band),
+        led_order_name(s_led_stored));
     for (int c = 0; c < ACQ_NCH && n > 0 && (size_t)n < cap; c++) {
         const seismo_ch_cfg_t *ch = &g_config.ch[c];
         n += snprintf(out + n, cap - (size_t)n,
@@ -824,7 +855,7 @@ static esp_err_t api_status_handler(httpd_req_t *req)
 
     seismo_hw_t hw;
     seismo_hw_get(&hw);
-    char hwb[768];
+    char hwb[832];
     int m = snprintf(hwb, sizeof(hwb),
         ",\"hw\":{\"cpu_mhz\":%lu,\"cores\":%u,\"chip_rev\":\"v%u.%u\",\"flash\":\"%s\","
         "\"mac\":\"" MACSTR "\",\"reset\":\"%s\","
@@ -833,7 +864,7 @@ static esp_err_t api_status_handler(httpd_req_t *req)
         "\"radio\":{\"up\":%s,\"rssi\":%d,\"ch\":%u,\"bssid\":\"" MACSTR "\",\"phy\":\"%s\","
         "\"tx_power_dbm\":%.2f,\"disconnects\":%lu,\"last_reason\":%u},"
         "\"stack_free\":{\"acq\":%lu,\"timebase\":%lu,\"httpd\":%lu,\"tcpip\":%lu,\"wifi\":%lu,"
-        "\"mains\":%lu}}}",
+        "\"mains\":%lu},\"led\":{\"order\":\"%s\",\"setting\":\"%s\",\"flash_mb\":%lu}}}",
         (unsigned long)hw.cpu_mhz, hw.cores, hw.chip_rev / 100, hw.chip_rev % 100, CONFIG_ESPTOOLPY_FLASHSIZE,
         MAC2STR(hw.mac), hw.reset_reason,
         (unsigned long)hw.int_free, (unsigned long)hw.int_min, (unsigned long)hw.int_largest,
@@ -842,7 +873,9 @@ static esp_err_t api_status_handler(httpd_req_t *req)
         hw.wifi_up ? "true" : "false", hw.rssi, hw.channel, MAC2STR(hw.bssid), hw.phy,
         (double)hw.tx_power_dbm, (unsigned long)hw.wifi_disconnects, hw.wifi_last_reason,
         (unsigned long)hw.stack_acq, (unsigned long)hw.stack_timebase, (unsigned long)hw.stack_httpd,
-        (unsigned long)hw.stack_tcpip, (unsigned long)hw.stack_wifi, (unsigned long)hw.stack_mains);
+        (unsigned long)hw.stack_tcpip, (unsigned long)hw.stack_wifi, (unsigned long)hw.stack_mains,
+        status_led_rgb() ? "rgb" : "grb", led_order_name(status_led_mode()),
+        (unsigned long)status_led_flash_mb());
     if (m < 0 || m >= (int)sizeof(hwb)) return send_json_err(req, "status overflow");
 
     mains_status_t ms;
@@ -1132,8 +1165,10 @@ static esp_err_t api_acq_cmd_handler(httpd_req_t *req)
         char resp[64];
         snprintf(resp, sizeof(resp), "{\"ok\":true,\"ocal\":%ld}", o);
         return send_json(req, resp);
+    } else if (strcmp(cmd, "led_test") == 0) {
+        status_led_test();
     } else {
-        return send_json_err(req, "cmd: sync, restart, mux or zero");
+        return send_json_err(req, "cmd: sync, restart, mux, zero or led_test");
     }
     return send_json(req, "{\"ok\":true}");
 }
@@ -1152,12 +1187,13 @@ static esp_err_t api_config_get_handler(httpd_req_t *req)
         "{\"ok\":true,\"api\":%d,\"hostname\":\"%s\",\"port\":%u,\"login\":%u,\"user\":\"%s\","
         "\"station\":\"%s\",\"network\":\"%s\",\"clk_src\":\"%s\",\"clk_hz\":%lu,\"osr\":%u,"
         "\"decim\":%u,\"taps\":%u,\"ref\":\"%s\",\"ref_edge\":\"%s\",\"rtc\":%u,\"capture\":\"%s\","
-        "\"mains\":%u,\"wifi_band\":\"%s\",\"ch\":[",
+        "\"mains\":%u,\"wifi_band\":\"%s\",\"led_order\":\"%s\",\"ch\":[",
         SEISMO_API_VERSION, host, g_config.http_port, g_config.weblogin_enabled, user,
         g_config.station, g_config.network, s_clk_names[g_config.clk_src],
         (unsigned long)g_config.clk_hz, g_config.osr, g_config.decim, g_config.taps,
         timebase_ref_name((tb_ref_t)g_config.ref), g_config.ref_rising ? "rise" : "fall", g_config.rtc,
-        capture_name(g_config.capture), s_mains_stored, wifi_band_name(g_config.wifi_band));
+        capture_name(g_config.capture), s_mains_stored, wifi_band_name(g_config.wifi_band),
+        led_order_name(s_led_stored));
     for (int c = 0; c < ACQ_NCH; c++) {
         const seismo_ch_cfg_t *ch = &g_config.ch[c];
         char name[20];
@@ -1183,7 +1219,7 @@ static esp_err_t api_config_post_handler(httpd_req_t *req)
 
     static const char *const keys[] = {
         "hostname", "port", "login", "user", "pass", "station", "network",
-        "clk_src", "clk_hz", "osr", "decim", "taps", "ref", "ref_edge", "rtc", "capture", "mains", "wifi_band",
+        "clk_src", "clk_hz", "osr", "decim", "taps", "ref", "ref_edge", "rtc", "capture", "mains", "wifi_band", "led_order",
         "refsub", "refsub_tc", "refsub_gate",
         "ch0_name", "ch0_pga", "ch0_phase", "ch0_gcal", "ch0_ocal", "ch0_div", "ch0_amp", "ch0_sens",
         "ch1_name", "ch1_pga", "ch1_phase", "ch1_gcal", "ch1_ocal", "ch1_div", "ch1_amp", "ch1_sens",
