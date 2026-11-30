@@ -61,7 +61,7 @@
 
 A home seismic station built around Larry Cochrane's Webtronics 3-channel seismic amplifier, the board many Public Seismic Network stations ran with WinSDR and WinQuake. Two 4.5 Hz geophones, one vertical and one horizontal, feed two amplifier channels. Here that's a vintage Lipe Resistance Products element on Z and an LGT-4.5H on H; any 4.5 Hz moving-coil pair works, with its sensitivity set per channel.
 
-The original plan used an AD7177. Its channels share one converter behind a mux, so they're never sampled at the same instant. esp32seismo replaces it with a TI **ADS131M02** on a MikroE ADC 15 Click: one modulator per channel, both clocked together. An **ESP32-C5-DevKitC-1-N8R8** on **ESP-IDF v6.1** reads it, filters it down to 100 SPS, timestamps every sample in UTC and serves a tuning page over WiFi.
+The original plan used an AD7177. Its channels share one converter behind a mux, so they're never sampled at the same instant. esp32seismo replaces it with a TI **ADS131M02** on a MikroE ADC 15 Click: one modulator per channel, both clocked together. An **ESP32-C5-DevKitC-1-N8R8** on **ESP-IDF v6.1** reads it, filters it down to 100 SPS, timestamps every sample in UTC and serves a tuning page over WiFi. The **Waveshare ESP32-C5-WIFI6-KIT** runs on the same carrier once its R39 is removed (a 0 Ω link from GPIO6, the SPI clock, to its battery-sense circuit), and the station runs on it now.
 
 The infrastructure (WiFi on 2.4 and 5 GHz, captive portal, OTA with rollback, USB console, event log) comes from the esp32nixie project. The signal chain and the input network follow Larry's PSN-ADC24 digitizer.
 
@@ -69,10 +69,11 @@ The infrastructure (WiFi on 2.4 and 5 GHz, captive portal, OTA with rollback, US
 
 | Phase | Content | State |
 |---|---|---|
-| 1 | ADS131M02 driver, acquisition, FIR decimation, timing, tuning page, portal, OTA, console | built, not yet on hardware |
-| 1b | Timing: PPS rate fit, sample-count timestamps, slewed SNTP clock, MCPWM edge capture (opt-in), PSRAM ring | built, host-simulated, not yet on hardware |
-| Bench | Pins, CLKIN modification, shorted-input floor, offset trim sign, CRC check, [timing checks](#bench-checks-for-timing) | next |
-| 2 | Gateway: `/api/wave` into miniSEED, SDS archive and SeedLink on a small Debian box ([`gateway/`](gateway/README.md)); relay variants in [`examples/`](examples/README.md) | built, tested in containers, gateway box installed |
+| 1 | ADS131M02 driver, acquisition, FIR decimation, timing, tuning page, portal, OTA, console | running on the assembled station: 1000 SPS in, 100 SPS out, 0 CRC errors |
+| 1b | Timing: 1 Hz rate fit, slewed SNTP clock, DS3231 discipline, MCPWM edge capture, PSRAM ring | running with the DS3231 SQW as the reference and MCPWM capture; the GPS PPS path (sample-count timestamps) waits for the GPS module |
+| Bench | Pins, ADC ID and clock, CRC, shorted-input floor, offset trim, test levels, [timing checks](#bench-checks-for-timing) | done: pins, ADC, CRC, shorted-input floor, offset trim, test levels, MCPWM capture. Open: EQAMP gain tuning, geophone natural frequency, damping and sensitivity, the remaining timing checks |
+| 2 | Gateway: `/api/wave` into miniSEED, SDS archive and SeedLink on a small Debian box ([`gateway/`](gateway/README.md)), with helicorder images on the LAN; relay variants in [`examples/`](examples/README.md) | running: records into the SDS archive, catch-up after outages verified; helicorder ready to deploy |
+| Mains | 60 Hz on GPIO3: PCNT counting with a 14 ms lockout, frequency from edge timing, mains clock | running on the station |
 | 3 | Minimum-phase FIR, GPS NMEA if needed, channel phase match, enclosure | |
 
 ## Features
