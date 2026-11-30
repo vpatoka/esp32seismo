@@ -71,6 +71,13 @@ static volatile uint32_t s_accepted;
 static volatile uint32_t s_rejected;
 static int64_t s_accept_t;
 
+/* Accepted edge times for the frequency fit. The ISR writes the slot, then
+ * advances the head; the task reads behind it. 256 edges is 4 s at 60 Hz,
+ * four times the task's period. Internal RAM: written with the cache off. */
+#define EDGE_RING 256
+static int64_t s_edge_ring[EDGE_RING];
+static volatile uint32_t s_edge_head;
+
 /* Storm guard. The ISR counts filtered edges per MAINS_STORM_BUCKET_US and
  * stops the unit past MAINS_STORM_EDGES (normal is 6, 12 with one glitch per
  * cycle); the task retries and keeps the fault bookkeeping. */
@@ -126,6 +133,8 @@ static bool IRAM_ATTR on_filtered_edge(pcnt_unit_handle_t unit, const pcnt_watch
     }
     s_accept_t = t;
     s_accepted++;
+    s_edge_ring[s_edge_head & (EDGE_RING - 1)] = t;
+    s_edge_head = s_edge_head + 1;
     return false;
 }
 
@@ -220,12 +229,156 @@ static void storm_service(int64_t now)
     }
 }
 
+/* ── Edge-timing frequency ──────────────────────────────────────────────
+ * Once a second the task takes the accepted edges since the last pass,
+ * numbers them by cycle with the current period estimate, and fits edge
+ * time against cycle number by least squares. Two passes drop outliers: an
+ * edge more than FIT_COARSE_US off the estimate (a glitch counted in place
+ * of the real edge, a few ms early), then more than FIT_OUTLIER_US off the
+ * first fit (interrupt latency spikes). The slope is the period on the ESP
+ * timer; the timebase's esp_ppm turns it into reference seconds, the same
+ * seconds the count uses. Per-edge jitter of 10 us gives about 0.3 mHz
+ * over 60 edges, against 16.7 mHz steps for the count. */
+#define FIT_MIN_POINTS  40          /* of about 60 a second */
+#define FIT_MIN_SPAN    40          /* cycles between first and last point */
+#define FIT_COARSE_US   2000.0
+#define FIT_OUTLIER_US  300.0
+#define FIT_FRESH_US    2500000     /* a 1 s value older than this is stale */
+#define FIT_MIN_HZ      45.0
+#define FIT_MAX_HZ      75.0
+#define HIST_MIN_VALID  10          /* 1 s values needed for the 60 s figures */
+
+static uint32_t s_edge_tail;                     /* task only */
+static double s_period_us = 1e6 / MAINS_NOMINAL_HZ;
+static double s_fx[EDGE_RING], s_fy[EDGE_RING], s_tmp[EDGE_RING];   /* task only */
+
+/* Published under s_mux */
+static struct {
+    bool valid, corrected;
+    double hz;
+    int64_t t;
+    uint16_t points;
+    float rms_us;
+} s_fit1;
+static struct {
+    double v[MAINS_HIST_S];                      /* NAN for a second without a fit */
+    uint8_t next, used;
+} s_hist;
+
+static bool ls_fit(const double *x, const double *y, int n, double *a, double *b)
+{
+    double mx = 0, my = 0;
+    for (int i = 0; i < n; i++) { mx += x[i]; my += y[i]; }
+    mx /= n; my /= n;
+    double sxx = 0, sxy = 0;
+    for (int i = 0; i < n; i++) {
+        const double dx = x[i] - mx;
+        sxx += dx * dx;
+        sxy += dx * (y[i] - my);
+    }
+    if (sxx <= 0) return false;
+    *b = sxy / sxx;
+    *a = my - *b * mx;
+    return true;
+}
+
+/* Keep points within lim of y = a + b x; returns the new count. */
+static int keep_near(double *x, double *y, int n, double a, double b, double lim)
+{
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        if (fabs(y[i] - (a + b * x[i])) <= lim) { x[k] = x[i]; y[k] = y[i]; k++; }
+    }
+    return k;
+}
+
+static void sort_small(double *v, int n)
+{
+    for (int i = 1; i < n; i++) {
+        const double key = v[i];
+        int j = i - 1;
+        while (j >= 0 && v[j] > key) { v[j + 1] = v[j]; j--; }
+        v[j + 1] = key;
+    }
+}
+
+/* Fit the edges in ring slots [from, to). False without a usable fit. */
+static bool fit_edges(uint32_t from, uint32_t to, double *period, uint16_t *points, float *rms)
+{
+    int n = (int)(to - from);
+    if (n < FIT_MIN_POINTS) return false;
+    const int64_t t0 = s_edge_ring[from & (EDGE_RING - 1)];
+    for (int i = 0; i < n; i++) {
+        const double y = (double)(s_edge_ring[(from + i) & (EDGE_RING - 1)] - t0);
+        s_fx[i] = (double)llround(y / s_period_us);
+        s_fy[i] = y;
+        s_tmp[i] = y - s_fx[i] * s_period_us;
+    }
+    /* Coarse line: the estimated period through the median offset, so a
+     * few glitch edges can't pull it. */
+    sort_small(s_tmp, n);
+    n = keep_near(s_fx, s_fy, n, s_tmp[n / 2], s_period_us, FIT_COARSE_US);
+    double a, b;
+    if (n < FIT_MIN_POINTS || !ls_fit(s_fx, s_fy, n, &a, &b)) return false;
+    n = keep_near(s_fx, s_fy, n, a, b, FIT_OUTLIER_US);
+    if (n < FIT_MIN_POINTS || !ls_fit(s_fx, s_fy, n, &a, &b)) return false;
+    if (s_fx[n - 1] - s_fx[0] < FIT_MIN_SPAN) return false;
+    double ss = 0;
+    for (int i = 0; i < n; i++) {
+        const double r = s_fy[i] - (a + b * s_fx[i]);
+        ss += r * r;
+    }
+    *period = b;
+    *points = (uint16_t)n;
+    *rms = (float)sqrt(ss / n);
+    return true;
+}
+
+static void freq_pass(int64_t now)
+{
+    const uint32_t head = s_edge_head;
+    uint32_t from = s_edge_tail;
+    if (head - from > EDGE_RING) from = head - EDGE_RING;   /* task held off: oldest lost */
+    s_edge_tail = head;
+
+    double period = 0;
+    uint16_t points = 0;
+    float rms = 0;
+    bool ok = fit_edges(from, head, &period, &points, &rms);
+    double hz = ok ? 1e6 / period : NAN;
+    bool corrected = false;
+    if (ok) {
+        tb_status_t tb;
+        timebase_get_status(&tb);
+        /* A fast ESP timer (esp_ppm > 0) reads periods long. */
+        if (tb.rate_valid) {
+            hz *= 1.0 + tb.esp_ppm * 1e-6;
+            corrected = true;
+        }
+        ok = hz >= FIT_MIN_HZ && hz <= FIT_MAX_HZ;
+    }
+    s_period_us = ok ? period : 1e6 / MAINS_NOMINAL_HZ;
+
+    portENTER_CRITICAL(&s_mux);
+    s_fit1.valid = ok;
+    s_fit1.corrected = corrected;
+    s_fit1.hz = ok ? hz : NAN;
+    s_fit1.t = now;
+    s_fit1.points = points;
+    s_fit1.rms_us = rms;
+    s_hist.v[s_hist.next] = ok ? hz : NAN;
+    s_hist.next = (uint8_t)((s_hist.next + 1) % MAINS_HIST_S);
+    if (s_hist.used < MAINS_HIST_S) s_hist.used++;
+    portEXIT_CRITICAL(&s_mux);
+}
+
 static void mains_clock_task(void *arg)
 {
     (void)arg;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         storm_service(esp_timer_get_time());
+        freq_pass(esp_timer_get_time());
 
         portENTER_CRITICAL(&s_mux);
         const uint32_t run = s_run;
@@ -343,16 +496,44 @@ void mains_get_status(mains_status_t *out)
     const struct clock_anchor anchor = s_anchor;
     const uint32_t trips = s_storm_trips;
     const bool latched = s_storm_latched;
+    const typeof(s_fit1) fit = s_fit1;
+    double sum = 0, lo = INFINITY, hi = -INFINITY;
+    int valid = 0;
+    for (int i = 0; i < s_hist.used; i++) {
+        const double v = s_hist.v[i];
+        if (isnan(v)) continue;
+        sum += v;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+        valid++;
+    }
     portEXIT_CRITICAL(&s_mux);
 
     *out = (mains_status_t){ .enabled = ready };
     if (!ready) return;
     out->freq_hz = out->freq_avg_hz = out->freq_min_hz = out->freq_max_hz = NAN;
+    out->diag_count_freq_hz = NAN;
     out->time_error_ms = NAN;
     out->anchor_age_s = -1;
     out->glitches = s_rejected;
     out->storm_trips = trips;
     out->storm_latched = latched;
+
+    /* Edge-timing frequency: independent of the gate, only fresh. */
+    const int64_t now = esp_timer_get_time();
+    out->diag_fit_points = fit.points;
+    out->diag_fit_rms_us = fit.rms_us;
+    if (fit.t && now - fit.t < FIT_FRESH_US) {
+        if (fit.valid) {
+            out->freq_hz = fit.hz;
+            out->corrected = fit.corrected;
+        }
+        if (valid >= HIST_MIN_VALID) {
+            out->freq_avg_hz = sum / valid;
+            out->freq_min_hz = lo;
+            out->freq_max_hz = hi;
+        }
+    }
 
     const int64_t gate_us = last.ref_us - prev.ref_us;
     if (!prev.ref_us || gate_us < GATE_MIN_US || gate_us > GATE_MAX_US ||
@@ -367,7 +548,7 @@ void mains_get_status(mains_status_t *out)
     out->diag_avg_gates = avg_gates;
     if (avg_gates == MAINS_DIAG_AVG_GATES) {
         /* Gate duration is one reference second, not one ESP timer second. */
-        out->freq_hz = out->freq_avg_hz = (double)avg_sum / MAINS_DIAG_AVG_GATES;
+        out->diag_count_freq_hz = (double)avg_sum / MAINS_DIAG_AVG_GATES;
     }
     if (anchor.ref_us && anchor.run == run) {
         const uint64_t elapsed_cycles = cycles - anchor.cycles;

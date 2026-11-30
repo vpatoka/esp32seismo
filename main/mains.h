@@ -29,9 +29,12 @@
  * unit raises one step interrupt per edge; an edge less than
  * MAINS_DIAG_LOCKOUT_US after the last accepted one counts as a glitch.
  * The accepted 1 Hz reference edge snapshots the counts
- * (mains_diag_ref_edge), the frequency is the accepted count over
- * MAINS_DIAG_AVG_GATES consecutive reference seconds (1/60 Hz steps), and
- * the clock advances one second per 60 accepted pulses from a UTC anchor.
+ * (mains_diag_ref_edge); the accepted count over MAINS_DIAG_AVG_GATES
+ * consecutive reference seconds is a cross-check (1/60 Hz steps), and the
+ * clock advances one second per 60 accepted pulses from a UTC anchor. The
+ * frequency itself comes from the accepted edges' times: once a second a
+ * least-squares fit of time against cycle number, corrected to reference
+ * seconds with the timebase's esp_ppm; 60 s mean, min and max of those.
  * A storm guard (MAINS_STORM_*) stops the filtered unit if its rate runs
  * away. cycles, missed and dips are not measured there.
  */
@@ -78,6 +81,9 @@ typedef struct {
     uint32_t diag_raw_pulses; /* PCNT delta modulo MAINS_DIAG_COUNTER_MODULUS */
     uint32_t diag_filtered_pulses;
     uint32_t diag_accepted_pulses; /* filtered edges past the lockout, the count that is used */
+    double   diag_count_freq_hz;   /* accepted count over MAINS_DIAG_AVG_GATES gates / 60; NAN until full */
+    uint16_t diag_fit_points;      /* edges in the last 1 s fit after outlier removal */
+    float    diag_fit_rms_us;      /* fit residual rms */
     uint32_t diag_avg_gates;  /* consecutive usable gates, limited to the rolling window */
 #endif
 } mains_status_t;

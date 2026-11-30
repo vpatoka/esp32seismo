@@ -858,8 +858,12 @@ static esp_err_t api_status_handler(httpd_req_t *req)
     const char *capture = ms.enabled ? (ms.capture_hw ? "mcpwm" : "isr") : "";
     const char *pcnt_json = "";
 #ifdef VSEISMO_MAINS_PCNT_DIAG
-    char pcnt[300];
+    /* Static: only the httpd task runs this, and its stack is the tight one. */
+    static char pcnt[400];
     char gate_us[12] = "null", raw[12] = "null", filtered[12] = "null", accepted[12] = "null";
+    char count_hz[24], fit_rms[24];
+    num(count_hz, sizeof(count_hz), ms.diag_count_freq_hz, 5);
+    num(fit_rms, sizeof(fit_rms), ms.diag_fit_points ? ms.diag_fit_rms_us : NAN, 1);
     capture = ms.enabled ? "pcnt" : "";
     if (ms.diag_gate_valid) {
         snprintf(gate_us, sizeof(gate_us), "%lu", (unsigned long)ms.diag_gate_us);
@@ -870,10 +874,11 @@ static esp_err_t api_status_handler(httpd_req_t *req)
     int pn = snprintf(pcnt, sizeof(pcnt),
         ",\"pcnt\":{\"gate_valid\":%s,\"gate_us\":%s,\"raw_pulses\":%s,\"filtered_pulses\":%s,"
         "\"accepted_pulses\":%s,\"filter_ns\":%d,\"lockout_us\":%d,\"counter_modulus\":%d,"
-        "\"avg_gates\":%lu,\"avg_target\":%d}",
+        "\"avg_gates\":%lu,\"avg_target\":%d,\"count_freq_hz\":%s,\"fit_points\":%u,\"fit_rms_us\":%s}",
         ms.diag_gate_valid ? "true" : "false", gate_us, raw, filtered, accepted,
         MAINS_DIAG_FILTER_NS, MAINS_DIAG_LOCKOUT_US, MAINS_DIAG_COUNTER_MODULUS,
-        (unsigned long)ms.diag_avg_gates, MAINS_DIAG_AVG_GATES);
+        (unsigned long)ms.diag_avg_gates, MAINS_DIAG_AVG_GATES, count_hz,
+        (unsigned)ms.diag_fit_points, fit_rms);
     if (pn < 0 || pn >= (int)sizeof(pcnt)) return send_json_err(req, "PCNT status overflow");
     pcnt_json = pcnt;
     /* The counting build doesn't measure cycles, missed or dips: null, so the
@@ -884,7 +889,7 @@ static esp_err_t api_status_handler(httpd_req_t *req)
         "\"last_dip_ms\":null,\"storm_trips\":%lu,\"storm_latched\":%s",
         (unsigned long)ms.glitches, (unsigned long)ms.storm_trips, ms.storm_latched ? "true" : "false");
     if (en < 0 || en >= (int)sizeof(edge_json)) return send_json_err(req, "status overflow");
-    char mb[768];
+    static char mb[896];
 #else
     char edge_json[200];
     int en = snprintf(edge_json, sizeof(edge_json),

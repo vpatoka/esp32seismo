@@ -532,7 +532,7 @@ function mainsPush(r,m,online,ref){
   $('grid-offset-box').hidden=!pcnt;
   $('grid-clock').textContent=present&&Number.isFinite(m.clock_utc_ms)?utcStr(m.clock_utc_ms,true)+' UTC':
     !online?'Unavailable':!enabled?'Mains input off':pcnt?
-      (!pcnt.gate_valid?'No valid reference window':v==null?'Waiting for a valid count run':'Waiting for a UTC anchor'):
+      (!pcnt.gate_valid?'No valid reference window':(pcnt.avg_gates||0)<(pcnt.avg_target||60)?'Waiting for a valid count run':'Waiting for a UTC anchor'):
       !present?'No zero-cross signal':'Waiting for a valid run';
   if(pcnt){
     var refName=ref==='rtc'?'SQW':ref==='gps'?'GPS PPS':'reference';
@@ -543,11 +543,14 @@ function mainsPush(r,m,online,ref){
 
   var cap='0 mHz = 60.000 Hz. ';
   if(pcnt){
-    var target=pcnt.avg_target||60;
-    if(v!=null)cap+=target+' s rolling average: '+signed(v,1)+' mHz';
-    else if(!pcnt.gate_valid)cap+='Waiting for consecutive 1 Hz reference edges.';
-    else if(pcnt.avg_gates===0)cap+='Pulse count outside the usable range; frequency unavailable.';
-    else cap+='Collecting '+target+' valid seconds ('+(pcnt.avg_gates||0)+'/'+target+').';
+    var avg=deviation(m.freq_avg_60s),plo=deviation(m.freq_min_60s),phi=deviation(m.freq_max_60s),cnt=deviation(pcnt.count_freq_hz);
+    if(v!=null){
+      cap+='Now '+signed(v,1)+' mHz (1 s edge fit)';
+      if(avg!=null)cap+=' · 60 s mean '+signed(avg,1)+', range '+signed(plo,1)+' to '+signed(phi,1)+' mHz';
+      if(cnt!=null)cap+=' · count '+signed(cnt,1)+' mHz';
+      cap+=m.corrected?' · Reference-corrected':' · Uncorrected ESP32 timer';
+    }else if(!present)cap+='No zero-cross signal.';
+    else cap+='Waiting for a 1 s edge fit.';
   }else if(v!=null){
     cap+='Now '+signed(v,1)+' mHz';
     var lo=deviation(m.freq_min_60s),hi=deviation(m.freq_max_60s);
