@@ -267,7 +267,18 @@ static void ota_selftest_try_pass(void)
     if (!s_ota_pending) return;
     bool net = g_wifi_connected || g_wifi_mode == SEISMO_WIFI_AP_PROVISIONING;
     if (!net || !webserver_running() || fault_active()) return;
-    if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+    /* Marking the image valid erases and rewrites the otadata sector, with
+     * the flash cache off for about 14 ms. The acquisition task runs from
+     * flash and would read those DRDY periods late: 14 held, flagged input
+     * samples. Pause it instead and restart it after, so the data shows a
+     * clean epoch break. Only on the first boot of a new image. */
+    acq_pause();
+    vTaskDelay(pdMS_TO_TICKS(20));          /* let a frame in progress finish */
+    const esp_err_t valid = esp_ota_mark_app_valid_cancel_rollback();
+    acq_settings_t as;
+    config_to_acq(&g_config, &as);
+    acq_apply(&as);                         /* resume: reconfigure, new epoch */
+    if (valid == ESP_OK) {
         s_ota_pending = false;
         if (s_ota_deadline) esp_timer_stop(s_ota_deadline);
         ESP_LOGI(TAG, "OTA self-test passed: firmware marked valid");
