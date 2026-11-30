@@ -1057,6 +1057,83 @@ static void wave_column(httpd_req_t *req, int col, uint32_t first, int cnt)
     httpd_resp_send_chunk(req, chunk, o);
 }
 
+/* Output seq (/api/wave) and record seq (/api/mains) start at 0 on every
+ * boot. A random id drawn on the first request (WiFi is up by then, so
+ * esp_random() is truly random) lets a recorder tell a reboot from a seq it
+ * simply missed. Only the httpd task gets here. */
+static uint32_t boot_id(void)
+{
+    static uint32_t s_boot;
+    while (!s_boot) s_boot = esp_random();
+    return s_boot;
+}
+
+#define MAINS_MAX 600
+#define MAINS_BATCH 32
+
+/* Per-second mains records from seq `since` on, oldest first, at most max.
+ * Same cursor contract as /api/wave: next, seq0, pending, boot. One row per
+ * record: [utc_s, f_uhz, te_us or null, rms_10ns, points, edges, flags]. */
+static esp_err_t api_mains_handler(httpd_req_t *req)
+{
+    if (!web_auth_ok(req)) return ESP_OK;
+    char q[64] = "", v[16];
+    uint32_t since = 0;
+    int max = 300;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        if (httpd_query_key_value(q, "since", v, sizeof(v)) == ESP_OK) since = (uint32_t)strtoul(v, NULL, 10);
+        if (httpd_query_key_value(q, "max", v, sizeof(v)) == ESP_OK) max = atoi(v);
+    }
+    if (max < 1) max = 1;
+    if (max > MAINS_MAX) max = MAINS_MAX;
+
+    mains_status_t ms;
+    mains_get_status(&ms);
+    static mains_rec_t rec[MAINS_BATCH];      /* httpd task only */
+    uint32_t first = 0, next = 0;
+    int n = mains_records(since, rec, MAINS_BATCH < max ? MAINS_BATCH : max, &first, &next);
+    const uint32_t seq0 = n ? first : next;
+    /* Rows are copied in batches; count what this reply will carry. */
+    const uint32_t avail = next - seq0;
+    const int total = (int)(avail < (uint32_t)max ? avail : (uint32_t)max);
+
+    set_json_headers(req);
+    char line[200];
+    snprintf(line, sizeof(line),
+             "{\"ok\":true,\"enabled\":%s,\"boot\":%lu,\"seq0\":%lu,\"n\":%d,\"next\":%lu,\"pending\":%lu,"
+             "\"cols\":[\"utc_s\",\"f_uhz\",\"te_us\",\"rms_10ns\",\"points\",\"edges\",\"flags\"],\"rec\":[",
+             ms.enabled ? "true" : "false", (unsigned long)boot_id(), (unsigned long)seq0, total,
+             (unsigned long)(seq0 + (uint32_t)total), (unsigned long)(next - seq0 - (uint32_t)total));
+    httpd_resp_send_chunk(req, line, HTTPD_RESP_USE_STRLEN);
+    int sent = 0;
+    uint32_t at = seq0;
+    while (sent < total && n > 0) {
+        for (int i = 0; i < n && sent < total; i++, sent++) {
+            const mains_rec_t *r = &rec[i];
+            char te[16] = "null";
+            if (r->te_us != MAINS_REC_NO_TE) snprintf(te, sizeof(te), "%ld", (long)r->te_us);
+            int k = snprintf(line, sizeof(line), "%s[%lu,%ld,%s,%u,%u,%u,%u]", sent ? "," : "",
+                             (unsigned long)r->utc_s, (long)r->f_uhz, te, (unsigned)r->rms_10ns,
+                             (unsigned)r->points, (unsigned)r->edges, (unsigned)r->flags);
+            httpd_resp_send_chunk(req, line, k);
+        }
+        at += (uint32_t)n;
+        if (sent < total) {
+            uint32_t f2, n2;
+            n = mains_records(at, rec, MAINS_BATCH, &f2, &n2);
+            if (f2 != at) break;              /* overwritten while sending: stop short */
+        }
+    }
+    if (sent != total) {
+        /* Stopped short: the header's n and next no longer match, so say so. */
+        snprintf(line, sizeof(line), "],\"short\":%d}", sent);
+        httpd_resp_send_chunk(req, line, HTTPD_RESP_USE_STRLEN);
+    } else {
+        httpd_resp_send_chunk(req, "]}", 2);
+    }
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
 static esp_err_t api_wave_handler(httpd_req_t *req)
 {
     if (!web_auth_ok(req)) return ESP_OK;
@@ -1074,13 +1151,6 @@ static esp_err_t api_wave_handler(httpd_req_t *req)
     }
     if (max < 1) max = 1;
     if (max > WAVE_MAX) max = WAVE_MAX;
-
-    /* Output seq starts at 0 on every boot. A random id drawn on the first
-     * request (WiFi is up by then, so esp_random() is truly random) lets a
-     * recorder tell a reboot from a seq it simply missed. Only the httpd
-     * task gets here. */
-    static uint32_t s_boot;
-    while (!s_boot) s_boot = esp_random();
 
     uint32_t first = 0, next = 0, pending = 0;
     int cnt = acq_read_window(since, max, oldest, &first, &next, &pending);
@@ -1104,7 +1174,7 @@ static esp_err_t api_wave_handler(httpd_req_t *req)
              (unsigned long)next, (unsigned long)(cnt ? first : next), cnt, (unsigned long)pending,
              run.fs, (long long)(cnt ? run.t0_us / 1000 : 0),
              timebase_tq_name(cnt ? (tb_tq_t)run.tq : TB_TQ_NONE),
-             (long long)(cnt ? run.t0_us : 0), (unsigned)run.epoch, (unsigned long)s_boot);
+             (long long)(cnt ? run.t0_us : 0), (unsigned)run.epoch, (unsigned long)boot_id());
     httpd_resp_send_chunk(req, line, HTTPD_RESP_USE_STRLEN);
 
     for (int c = 0; c <= ACQ_NCH; c++) wave_column(req, c, first, cnt);
@@ -1665,6 +1735,7 @@ static const httpd_uri_t s_normal_uris[] = {
     URI("/api/status",        HTTP_GET,  api_status_handler),
     URI("/api/acq",           HTTP_GET,  api_acq_handler),
     URI("/api/wave",          HTTP_GET,  api_wave_handler),
+    URI("/api/mains",         HTTP_GET,  api_mains_handler),
     URI("/api/acq/cmd",       HTTP_POST, api_acq_cmd_handler),
     URI("/api/config",        HTTP_GET,  api_config_get_handler),
     URI("/api/config",        HTTP_POST, api_config_post_handler),

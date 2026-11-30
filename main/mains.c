@@ -384,3 +384,11 @@ void mains_get_status(mains_status_t *out)
     *out = s_st;
     portEXIT_CRITICAL(&s_mux);
 }
+
+/* The per-second record history is a counting-build feature. */
+int mains_records(uint32_t since, mains_rec_t *out, int max, uint32_t *first, uint32_t *next)
+{
+    (void)since; (void)out; (void)max;
+    *first = *next = 0;
+    return 0;
+}

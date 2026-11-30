@@ -362,6 +362,154 @@ class MainsMetricsTest(unittest.TestCase):
             self.assertNotIn("vseismo_mains_", text)
 
 
+class FakeMainsStation:
+    """The firmware's /api/mains rules: a ring of ring_len records, since
+    clamped to what it holds, at most max rows, a boot id per restart."""
+
+    def __init__(self, ring_len=2048, utc0=1_796_000_000):
+        self.boot, self.ring_len, self.utc = 4242, ring_len, utc0
+        self.recs, self.seq = {}, 0
+        self.down = False
+
+    def push(self, n, f_uhz=1234, te_us=-16667, flags=0x21):
+        for _ in range(n):
+            self.recs[self.seq] = [self.utc, f_uhz, te_us, 1280, 60, 61, flags]
+            self.seq += 1
+            self.utc += 1
+        for k in [k for k in self.recs if k < self.seq - self.ring_len]:
+            del self.recs[k]
+
+    def reboot(self):
+        self.boot += 1
+        self.recs, self.seq = {}, 0
+
+    def get(self, path):
+        if self.down:
+            raise OSError("no route")
+        q = dict(kv.split("=") for kv in path.split("?", 1)[1].split("&"))
+        since, mx = int(q["since"]), int(q["max"])
+        oldest = self.seq - len(self.recs)
+        start = min(max(since, oldest), self.seq)
+        rows = [self.recs[k] for k in range(start, min(self.seq, start + mx))]
+        return {"ok": True, "enabled": True, "boot": self.boot, "seq0": start, "n": len(rows),
+                "next": start + len(rows), "pending": self.seq - start - len(rows), "rec": rows}
+
+
+class MainsArchiveTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "mains")
+        self.st = FakeMainsStation()
+        self.m = bridge.Metrics()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def archive(self):
+        return bridge.MainsArchive(self.st, self.path, metrics=self.m)
+
+    def rows(self):
+        out = []
+        for name in sorted(os.listdir(self.path)):
+            full = os.path.join(self.path, name)
+            if name.endswith(".csv"):
+                with open(full, encoding="utf-8") as f:
+                    text = f.read()
+            elif name.endswith(".csv.gz"):
+                import gzip
+                with gzip.open(full, "rt", encoding="utf-8") as f:
+                    text = f.read()
+            else:
+                continue
+            out += [l for l in text.splitlines() if l and not l.startswith("utc,")]
+        return out
+
+    def test_rows_and_format(self):
+        self.st.push(5)
+        a = self.archive()
+        a.poll()
+        rows = self.rows()
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(rows[0], "2026-11-30T00:53:20Z,60.001234,60,12.80,61,-16.667,1,ntp")
+        with open(os.path.join(self.path, "2026-11-30.csv"), encoding="utf-8") as f:
+            self.assertEqual(f.readline(), bridge.MAINS_HEADER)
+        self.assertEqual(self.m.v["mains_records_total"], 5)
+
+    def test_no_duplicates_across_polls_and_restarts(self):
+        self.st.push(3)
+        a = self.archive()
+        a.poll()
+        self.st.push(4)
+        a.poll()
+        a.close()
+        self.st.push(2)
+        b = self.archive()                     # bridge restart: cursor from state.json
+        b.poll()
+        rows = self.rows()
+        self.assertEqual(len(rows), 9)
+        self.assertEqual(len(set(rows)), 9)
+
+    def test_catch_up_pages(self):
+        self.st.push(1500)
+        self.archive().poll()
+        self.assertEqual(len(self.rows()), 1500)
+
+    def test_station_reboot_restarts_cursor(self):
+        self.st.push(10)
+        a = self.archive()
+        a.poll()
+        self.st.reboot()
+        self.st.push(3)
+        a.poll()
+        self.assertEqual(len(self.rows()), 13)
+        self.assertNotIn("mains_gap_records_total", self.m.v)
+
+    def test_ring_overrun_counts_gap(self):
+        self.st = FakeMainsStation(ring_len=100)
+        self.st.push(10)
+        a = self.archive()
+        a.poll()
+        self.st.push(250)                      # 150 of them left the ring unread
+        a.poll()
+        self.assertEqual(self.m.v["mains_gap_records_total"], 150)
+        self.assertEqual(len(self.rows()), 110)
+
+    def test_cold_start_on_wrapped_ring_is_no_gap(self):
+        self.st = FakeMainsStation(ring_len=100)
+        self.st.push(300)
+        self.archive().poll()
+        self.assertEqual(len(self.rows()), 100)
+        self.assertNotIn("mains_gap_records_total", self.m.v)
+
+    def test_day_rollover_gzips_previous_day(self):
+        self.st = FakeMainsStation(utc0=1_796_083_198)   # 2026-11-30T23:59:58Z
+        self.st.push(4)
+        a = self.archive()
+        a.poll()
+        names = sorted(os.listdir(self.path))
+        self.assertIn("2026-11-30.csv.gz", names)
+        self.assertIn("2026-12-01.csv", names)
+        self.assertEqual(len(self.rows()), 4)
+
+    def test_missing_time_error_is_empty_field(self):
+        self.st.push(1, te_us=None)
+        self.archive().poll()
+        self.assertEqual(self.rows()[0].split(",")[5], "")
+
+    def test_station_down_or_old_firmware(self):
+        self.st.down = True
+        a = self.archive()
+        a.poll()
+        self.assertEqual(self.m.v["mains_archive_up"], 0)
+
+        class Old:
+            def get(self, path):
+                return {"ok": False, "error": "not found"}
+        b = bridge.MainsArchive(Old(), self.path, metrics=self.m)
+        b.poll()
+        self.assertEqual(self.rows(), [])
+
+
 class FlagRunsTest(unittest.TestCase):
     def test_runs(self):
         self.assertEqual(bridge.flag_runs([0, 0, 1, 1, 0], 5), [(0, 2, 0), (2, 4, 1), (4, 5, 0)])

@@ -15,6 +15,7 @@ The API is the product. The web page is one client of it, and it gets no private
 | GET | `/api/status` | Firmware, time, 1 Hz reference, RTC, WiFi, faults, OTA state |
 | GET | `/api/acq` | Acquisition state and per-channel statistics |
 | GET | `/api/wave?since=SEQ&max=N&order=newest\|oldest` | Output samples from `SEQ` on (N up to 1000, default 400; order default newest) |
+| GET | `/api/mains?since=SEQ&max=N` | Per-second mains records from `SEQ` on, oldest first (N up to 600, default 300); counting build |
 | POST | `/api/acq/cmd` | `cmd=sync`, `cmd=restart`, `cmd=mux&ch=N&mode=...`, `cmd=zero&ch=N`, `cmd=led_test` |
 | GET / POST | `/api/config` | Read or change settings |
 | GET | `/api/config/export` | Settings as `key=value` text |
@@ -145,7 +146,7 @@ How it works:
 
 - GPIO3 feeds two rising-edge PCNT units: raw, and through a 12.5 µs glitch filter. The raw unit has no interrupt. The filter removes µs-scale chatter in hardware, and the filtered unit raises one small IRAM interrupt per remaining edge (about 60 a second; `CONFIG_PCNT_ISR_IRAM_SAFE` keeps it running through flash writes).
 - Lockout: a filtered edge less than 14 ms (`lockout_us`) after the last accepted one is a glitch and isn't counted. It isn't retriggerable, so a glitch can't push the next real crossing out. 14 ms rejects a second switching or a spike inside a half-cycle and still accepts a grid up to 71 Hz. The gate, the count average and the clock use the accepted count.
-- Edge timing: the interrupt also stores each accepted edge's `esp_timer` time. Once a second the `mains` task numbers the new edges by cycle and fits time against cycle number by least squares. Two passes drop outliers: more than 2 ms off the expected grid (a glitch counted in place of a real edge), then more than 300 µs off the first fit (an interrupt latency spike). A fit needs 40 edges spanning 40 cycles and a result within 45 to 75 Hz. The period is on the ESP timer; the timebase's `esp_ppm` converts it to reference seconds, the same seconds the count uses. With about 13 µs of residual per edge, one 1 s value is good to about 0.3 mHz.
+- Edge timing: the interrupt also stores each accepted edge's `esp_timer` time, and the 1 Hz reference interrupt the time of each reference edge. For every pair of consecutive reference edges the `mains` task fits the accepted edges between them: numbered by cycle, then time against cycle number by least squares. Two passes drop outliers: more than 2 ms off the expected grid (a glitch counted in place of a real edge), then more than 300 µs off the first fit (an interrupt latency spike). A fit needs 40 edges spanning 40 cycles and a result within 45 to 75 Hz. The period is on the ESP timer; the timebase's `esp_ppm` converts it to reference seconds, the same seconds the count uses. With about 13 µs of residual per edge, one value is good to about 0.3 mHz. Each reference second is one value, labelled with the UTC second it starts, and goes into the per-second history (`/api/mains`).
 - Storm guard: more than 30 filtered edges in 100 ms (6 is normal) stops the filtered unit from inside the interrupt, so a runaway input can't load the core next to acquisition. It restarts after 30 s and stays off after 3 trips until reboot. Each trip raises fault bit 17, cleared after 60 s of clean running.
 - The internal pull-up is on and the pad's input hysteresis stays at the eFuse default (off). With pad hysteresis on, a chattering comparator left a few transitions per crossing spaced wider than the filter, and they were counted.
 - The existing 1 Hz reference interrupt snapshots both counters on each accepted SQW/PPS edge (`ref_edge=fall` for DS323x, `rise` for GPS). The counters are never reset, so successive differences add up exactly: a pulse near a gate boundary moves to the neighbouring gate and is not lost. ADC and reference capture settings are unchanged.
@@ -172,6 +173,28 @@ Mains clock:
 The station page displays the DS323x and TLV3501 clocks at whole-second resolution. With the counting build it also shows the last accepted pulse count and the mains-minus-station-UTC offset, and the chart caption gives the 1 s value, the 60 s mean and range and the count value. The mains chart uses `(freq_hz − 60) × 1000` mHz, with a zero line at nominal and gaps for unavailable readings; its 10-minute history is kept only in the browser tab.
 
 The frequency deviation and time error describe the grid. They are not a measure of electrical pickup or voltage transients inside the station: a mains disturbance that couples into the analog front end need not move the grid frequency at all, and a frequency excursion says nothing about what reached the ADC. Plotted on a common time axis with the seismic trace, the two can be compared for timing, not for cause.
+
+## /api/mains
+
+Per-second mains frequency history, counting build only. One record per reference second: the accepted mains edges between two consecutive 1 Hz reference edges, fitted, labelled with the UTC second the window starts (the reference edge marks it to within its own offset: milliseconds with the DS3231 SQW, microseconds with GPS PPS). The station keeps the last 2048 records (about 34 minutes; 256 without PSRAM). A second without a good fit, or before the station has wall-clock time, gets no record.
+
+```
+curl 'http://vseismo/api/mains?since=0&max=3'
+{"ok":true,"enabled":true,"boot":2840193377,"seq0":0,"n":3,"next":3,"pending":1197,
+ "cols":["utc_s","f_uhz","te_us","rms_10ns","points","edges","flags"],
+ "rec":[[1796000000,1234,-16667,1280,60,61,33],[1796000001,1180,-16667,1302,60,60,33],...]}
+```
+
+| Column | Unit | Meaning |
+|---|---|---|
+| `utc_s` | Unix s | UTC second the window starts at |
+| `f_uhz` | µHz | Frequency minus 60 Hz |
+| `te_us` | µs | Mains clock minus station UTC at the window end (see the counting build's time error), `null` before an anchor |
+| `rms_10ns` | 10 ns | Fit residual rms |
+| `points`, `edges` | | Edges in the fit after outlier removal, accepted edges in the window |
+| `flags` | | Bit 0: period converted to reference seconds (`esp_ppm`). Bits 4-5: time quality of the UTC label, 0 none, 1 rtc, 2 ntp, 3 pps |
+
+The cursor works like `/api/wave`: `seq` starts at 0 on every boot, `boot` changes with it, `since` older than the oldest held record returns from the oldest (`seq0` above the `since` you asked for means records left the ring unread), `pending` says how many newer records follow. If records are overwritten while a reply is going out, it stops short and adds `"short": n` with the number of rows actually sent. The default build answers with `"enabled": false` and no records.
 
 ## /api/wave
 

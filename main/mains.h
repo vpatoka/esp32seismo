@@ -101,6 +101,35 @@ typedef struct {
 void mains_diag_ref_edge(int64_t t);
 #endif
 
+/* Per-second mains records, the history behind /api/mains. One record per
+ * reference second: the edges between two consecutive 1 Hz reference edges,
+ * fitted, labelled with the UTC second the window starts. Kept in a ring
+ * (MAINS_REC_N, PSRAM when present); the counting build fills it, the
+ * default build has none. */
+typedef struct {
+    uint32_t seq;            /* 0 at boot, +1 per record */
+    uint32_t utc_s;          /* UTC second the window starts at */
+    int32_t  f_uhz;          /* frequency minus MAINS_NOMINAL_HZ, uHz */
+    int32_t  te_us;          /* time error at the window end, us; MAINS_REC_NO_TE = none */
+    uint16_t rms_10ns;       /* fit residual rms, 10 ns units */
+    uint8_t  points;         /* edges in the fit after outlier removal */
+    uint8_t  edges;          /* accepted edges in the window */
+    uint8_t  flags;          /* MAINS_REC_CORRECTED | time quality << MAINS_REC_TQ_SHIFT */
+} mains_rec_t;
+
+#define MAINS_REC_N          2048          /* about 34 minutes */
+#define MAINS_REC_NO_TE      INT32_MIN
+#define MAINS_REC_CORRECTED  0x01          /* period converted to reference seconds (esp_ppm) */
+#define MAINS_REC_TQ_SHIFT   4             /* tb_tq_t of the UTC label */
+
+/**
+ * @brief Copy held records from seq `since` on, oldest first.
+ * @param first  seq of the first record copied (or *next when none)
+ * @param next   seq the next record will get
+ * @return number copied, at most max
+ */
+int mains_records(uint32_t since, mains_rec_t *out, int max, uint32_t *first, uint32_t *next);
+
 /**
  * @brief Set up the edge path and start the task. Call after timebase_init(),
  *        so the capture timer's DRDY and reference channels are taken first.

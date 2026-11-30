@@ -170,6 +170,22 @@ To roll back, `git checkout "$old"` (or `git revert` the commit) and repeat the 
 
 On the reference box (Atom x5-Z8350) check one pass before relying on the interval: `docker compose logs helicorder` prints the seconds per channel. On a desktop CPU a 24 h channel at 100 SPS takes about 1.5 s.
 
+## Mains frequency archive
+
+With the counting build on the station (`mains=1`), the bridge also pulls `/api/mains` every `MAINS_POLL_S` (10 s) and writes one row per second to `DATA_ROOT/bridge/mains/YYYY-MM-DD.csv`, split by the row's UTC day:
+
+```
+utc,freq_hz,fit_points,fit_rms_us,edges,time_error_ms,corrected,time_quality
+2026-11-30T00:53:20Z,60.001234,60,12.80,61,-16.667,1,ntp
+```
+
+- One row per reference second, labelled with the UTC second its window starts; a second the station couldn't fit, or a stretch the bridge missed, is simply absent. `vseismo_mains_gap_records_total` counts seconds that left the station's 34-minute ring before the bridge read them.
+- `freq_hz` to 1 µHz (one value is good to about 0.3 mHz), `time_error_ms` empty before the station's mains clock is anchored, `corrected` 1 when the period was converted to reference seconds, `time_quality` the timestamp source (`pps`, `ntp`, `rtc`).
+- A day's file is gzipped once rows for a later day arrive. About 1 MB a day gzipped; `MAINS_KEEP_DAYS=0` (the default) keeps everything.
+- Firmware without `/api/mains`, or with `mains=0`, is simply skipped.
+
+For a contribution to an open grid-frequency database, these files are close to ready: UTC timestamps at 1 s, the frequency, and per-row fit quality. Add a short note on the method (a least-squares fit of about 60 comparator edges per second, counted through a 12.5 µs hardware filter and a 14 ms lockout), the timing reference (DS3231 disciplined from SNTP, or GPS PPS), the location to the precision you want to publish, and a licence.
+
 ## Metrics (`:9108/metrics`)
 
 | Metric | Meaning |
@@ -182,6 +198,7 @@ On the reference box (Atom x5-Z8350) check one pass before relying on the interv
 | `vseismo_outbox_records` | Records waiting for ringserver |
 | `vseismo_time_quality_percent` | 100 pps, 70 ntp, 20 rtc |
 | `vseismo_station_*` | From `/api/status` every 60 s: RSSI, WiFi disconnects, lowest internal RAM, rate fit sigma, ADC ppm, SNTP age, slew |
+| `vseismo_mains_records_total`, `vseismo_mains_gap_records_total`, `vseismo_mains_archive_up` | Mains seconds archived, seconds lost to the station's ring, whether the last `/api/mains` poll worked |
 
 ## Files
 
@@ -190,6 +207,7 @@ On the reference box (Atom x5-Z8350) check one pass before relying on the interv
 | `sds/` | miniSEED archive, pruned after `SDS_KEEP_DAYS`, `YYYY/NET/STA/CHAN.D/NET.STA.LOC.CHAN.D.YYYY.DOY`. Readable by ObsPy, SeisComP, any FDSN tool |
 | `bridge/journal/` | Every raw `/api/wave` reply, one NDJSON file per UTC day, gzipped at rollover, kept `JOURNAL_DAYS` |
 | `bridge/state.json` | Station boot id and per-channel cursor |
+| `bridge/mains/` | Mains frequency, one CSV per UTC day (`YYYY-MM-DD.csv`, gzipped once a later day starts), and its own `state.json` cursor. Kept `MAINS_KEEP_DAYS` (0 = forever) |
 | `ring/` | ringserver packet buffer (512 MB) |
 | `helicorder/` | One PNG per channel (`NET.STA.LOC.CHAN.png`) and `index.html`, rewritten every `HELI_INTERVAL_S` |
 | `slink2dali/` | Relay mode: its SeedLink state file |

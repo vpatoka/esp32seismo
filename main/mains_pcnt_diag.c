@@ -18,10 +18,12 @@
 #include "mains.h"
 
 #include <math.h>
+#include <stdlib.h>
 
 #include "driver/gpio.h"
 #include "driver/pulse_cnt.h"
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "fault.h"
@@ -229,16 +231,18 @@ static void storm_service(int64_t now)
     }
 }
 
-/* ── Edge-timing frequency ──────────────────────────────────────────────
- * Once a second the task takes the accepted edges since the last pass,
- * numbers them by cycle with the current period estimate, and fits edge
+/* ── Edge-timing frequency, one value per reference second ───────────────
+ * The reference ISR keeps the times of its accepted edges. For each pair of
+ * consecutive reference edges the task fits the accepted mains edges
+ * between them: numbered by cycle with the current period estimate, then
  * time against cycle number by least squares. Two passes drop outliers: an
  * edge more than FIT_COARSE_US off the estimate (a glitch counted in place
  * of the real edge, a few ms early), then more than FIT_OUTLIER_US off the
  * first fit (interrupt latency spikes). The slope is the period on the ESP
  * timer; the timebase's esp_ppm turns it into reference seconds, the same
- * seconds the count uses. Per-edge jitter of 10 us gives about 0.3 mHz
- * over 60 edges, against 16.7 mHz steps for the count. */
+ * seconds the count uses. Per-edge jitter of 10 us gives about 0.3 mHz over
+ * 60 edges. Each window becomes one record, labelled with the UTC second it
+ * starts at, so the history has exactly one value per second. */
 #define FIT_MIN_POINTS  40          /* of about 60 a second */
 #define FIT_MIN_SPAN    40          /* cycles between first and last point */
 #define FIT_COARSE_US   2000.0
@@ -247,10 +251,20 @@ static void storm_service(int64_t now)
 #define FIT_MIN_HZ      45.0
 #define FIT_MAX_HZ      75.0
 #define HIST_MIN_VALID  10          /* 1 s values needed for the 60 s figures */
+#define WIN_MAX         128         /* edges in one window; 60 normal, the storm guard caps it */
+#define REF_RING        8           /* reference edges the task may lag behind */
 
+static volatile int64_t s_ref_ring[REF_RING];    /* written by the reference ISR */
+static volatile uint32_t s_ref_head;
+static uint32_t s_ref_tail;                      /* task only */
 static uint32_t s_edge_tail;                     /* task only */
 static double s_period_us = 1e6 / MAINS_NOMINAL_HZ;
-static double s_fx[EDGE_RING], s_fy[EDGE_RING], s_tmp[EDGE_RING];   /* task only */
+static int64_t s_win[WIN_MAX];                   /* task only */
+static double s_fx[WIN_MAX], s_fy[WIN_MAX], s_tmp[WIN_MAX];
+
+/* Record ring, written by the task, read by the HTTP handler. Guarded by s_mux. */
+static mains_rec_t *s_recs;
+static uint32_t s_rec_n, s_rec_seq;
 
 /* Published under s_mux */
 static struct {
@@ -302,14 +316,13 @@ static void sort_small(double *v, int n)
     }
 }
 
-/* Fit the edges in ring slots [from, to). False without a usable fit. */
-static bool fit_edges(uint32_t from, uint32_t to, double *period, uint16_t *points, float *rms)
+/* Fit n edge times. False without a usable fit. */
+static bool fit_times(const int64_t *t, int n, double *period, uint16_t *points, float *rms)
 {
-    int n = (int)(to - from);
     if (n < FIT_MIN_POINTS) return false;
-    const int64_t t0 = s_edge_ring[from & (EDGE_RING - 1)];
+    const int64_t t0 = t[0];
     for (int i = 0; i < n; i++) {
-        const double y = (double)(s_edge_ring[(from + i) & (EDGE_RING - 1)] - t0);
+        const double y = (double)(t[i] - t0);
         s_fx[i] = (double)llround(y / s_period_us);
         s_fy[i] = y;
         s_tmp[i] = y - s_fx[i] * s_period_us;
@@ -334,22 +347,55 @@ static bool fit_edges(uint32_t from, uint32_t to, double *period, uint16_t *poin
     return true;
 }
 
-static void freq_pass(int64_t now)
+/* Mains clock minus station UTC at the latest reference edge, as the status
+ * reports it. False before an anchor. */
+static bool time_error_now(int32_t *te_us)
+{
+    portENTER_CRITICAL(&s_mux);
+    const struct clock_anchor anchor = s_anchor;
+    const uint32_t run = s_run;
+    const uint64_t cycles = s_run_cycles;
+    const int64_t last_ref = s_last.ref_us;
+    portEXIT_CRITICAL(&s_mux);
+    if (!anchor.ref_us || anchor.run != run || !last_ref) return false;
+    const int64_t utc = timebase_esp_to_utc_us(last_ref);
+    if (!utc) return false;
+    const int64_t grid = anchor.utc_us + (int64_t)((cycles - anchor.cycles) * 1000000 / MAINS_NOMINAL_HZ);
+    const int64_t d = grid - utc;
+    if (d <= INT32_MIN || d > INT32_MAX) return false;
+    *te_us = (int32_t)d;
+    return true;
+}
+
+/* Accepted edges in [a, b) from the edge ring, oldest first. */
+static int take_window(int64_t a, int64_t b)
 {
     const uint32_t head = s_edge_head;
-    uint32_t from = s_edge_tail;
-    if (head - from > EDGE_RING) from = head - EDGE_RING;   /* task held off: oldest lost */
-    s_edge_tail = head;
+    if (head - s_edge_tail > EDGE_RING) s_edge_tail = head - EDGE_RING;   /* task held off: oldest lost */
+    int n = 0;
+    while (s_edge_tail != head) {
+        const int64_t t = s_edge_ring[s_edge_tail & (EDGE_RING - 1)];
+        if (t >= b) break;                       /* the next window's */
+        if (t >= a && n < WIN_MAX) s_win[n++] = t;
+        s_edge_tail++;
+    }
+    return n;
+}
+
+static void window_pass(int64_t a, int64_t b, int64_t now)
+{
+    const int n = take_window(a, b);
+    if (b - a < GATE_MIN_US || b - a > GATE_MAX_US) return;   /* a missed or false reference edge */
 
     double period = 0;
     uint16_t points = 0;
     float rms = 0;
-    bool ok = fit_edges(from, head, &period, &points, &rms);
+    bool ok = fit_times(s_win, n, &period, &points, &rms);
     double hz = ok ? 1e6 / period : NAN;
     bool corrected = false;
+    tb_status_t tb;
+    timebase_get_status(&tb);
     if (ok) {
-        tb_status_t tb;
-        timebase_get_status(&tb);
         /* A fast ESP timer (esp_ppm > 0) reads periods long. */
         if (tb.rate_valid) {
             hz *= 1.0 + tb.esp_ppm * 1e-6;
@@ -358,6 +404,23 @@ static void freq_pass(int64_t now)
         ok = hz >= FIT_MIN_HZ && hz <= FIT_MAX_HZ;
     }
     s_period_us = ok ? period : 1e6 / MAINS_NOMINAL_HZ;
+
+    /* The record: only for a good fit with a UTC name for the second. The
+     * window starts at the reference edge, which is the second boundary to
+     * within the reference's offset (ms with the DS3231, us with GPS). */
+    const int64_t utc_us = ok ? timebase_esp_to_utc_us(a) : 0;
+    mains_rec_t rec = { 0 };
+    if (utc_us > 0) {
+        int32_t te = MAINS_REC_NO_TE;
+        if (!time_error_now(&te)) te = MAINS_REC_NO_TE;
+        rec.utc_s = (uint32_t)((utc_us + 500000) / 1000000);
+        rec.f_uhz = (int32_t)llround((hz - MAINS_NOMINAL_HZ) * 1e6);
+        rec.te_us = te;
+        rec.rms_10ns = (uint16_t)fminf(65535.0f, rms * 100.0f);
+        rec.points = (uint8_t)(points > 255 ? 255 : points);
+        rec.edges = (uint8_t)(n > 255 ? 255 : n);
+        rec.flags = (uint8_t)((corrected ? MAINS_REC_CORRECTED : 0) | (((unsigned)tb.quality & 3u) << MAINS_REC_TQ_SHIFT));
+    }
 
     portENTER_CRITICAL(&s_mux);
     s_fit1.valid = ok;
@@ -369,7 +432,43 @@ static void freq_pass(int64_t now)
     s_hist.v[s_hist.next] = ok ? hz : NAN;
     s_hist.next = (uint8_t)((s_hist.next + 1) % MAINS_HIST_S);
     if (s_hist.used < MAINS_HIST_S) s_hist.used++;
+    if (utc_us > 0 && s_recs) {
+        rec.seq = s_rec_seq;
+        s_recs[s_rec_seq % s_rec_n] = rec;
+        s_rec_seq++;
+    }
     portEXIT_CRITICAL(&s_mux);
+}
+
+/* Every reference second not yet fitted. */
+static void freq_pass(int64_t now)
+{
+    const uint32_t head = s_ref_head;
+    if (head - s_ref_tail > REF_RING) s_ref_tail = head - REF_RING;
+    while (head - s_ref_tail >= 2) {
+        const int64_t a = s_ref_ring[s_ref_tail % REF_RING];
+        const int64_t b = s_ref_ring[(s_ref_tail + 1) % REF_RING];
+        window_pass(a, b, now);
+        s_ref_tail++;
+    }
+}
+
+int mains_records(uint32_t since, mains_rec_t *out, int max, uint32_t *first, uint32_t *next)
+{
+    portENTER_CRITICAL(&s_mux);
+    const uint32_t seq = s_rec_seq;
+    const uint32_t held = s_recs ? (seq < s_rec_n ? seq : s_rec_n) : 0;
+    const uint32_t oldest = seq - held;
+    uint32_t start = since < oldest ? oldest : since > seq ? seq : since;
+    int cnt = 0;
+    while (cnt < max && start + (uint32_t)cnt < seq) {
+        out[cnt] = s_recs[(start + (uint32_t)cnt) % s_rec_n];
+        cnt++;
+    }
+    portEXIT_CRITICAL(&s_mux);
+    *first = start;
+    *next = seq;
+    return cnt;
 }
 
 static void mains_clock_task(void *arg)
@@ -426,6 +525,14 @@ esp_err_t mains_init(void)
         ESP_LOGE(TAG, "GPIO%d PCNT counter setup: %s", MAINS_ZC_GPIO, esp_err_to_name(err));
         return err;
     }
+    /* Record history: 34 minutes in PSRAM, or a few minutes in internal RAM. */
+    s_rec_n = MAINS_REC_N;
+    s_recs = heap_caps_calloc(s_rec_n, sizeof(mains_rec_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_recs) {
+        s_rec_n = 256;
+        s_recs = calloc(s_rec_n, sizeof(mains_rec_t));
+    }
+    if (!s_recs) ESP_LOGW(TAG, "No memory for the per-second mains history");
     portENTER_CRITICAL(&s_mux);
     s_ready = true;
     portEXIT_CRITICAL(&s_mux);
@@ -445,6 +552,8 @@ static uint32_t IRAM_ATTR delta(int last, int prev)
 void IRAM_ATTR mains_diag_ref_edge(int64_t t)
 {
     if (!s_ready) return;
+    s_ref_ring[s_ref_head % REF_RING] = t;
+    s_ref_head = s_ref_head + 1;
 
     int raw, filtered;
     const esp_err_t a = pcnt_unit_get_count(s_raw.unit, &raw);

@@ -217,6 +217,129 @@ class Journal:
             self.f = None
 
 
+# ─── Mains archive ─────────────────────────────────────────────────────────
+
+MAINS_MAX = 600
+MAINS_TQ = {0: "none", 1: "rtc", 2: "ntp", 3: "pps"}   # firmware tb_tq_t
+MAINS_HEADER = "utc,freq_hz,fit_points,fit_rms_us,edges,time_error_ms,corrected,time_quality\n"
+
+
+class MainsArchive:
+    """Per-second mains records from /api/mains, one CSV per UTC day.
+
+    The station fits each reference second and keeps about 34 minutes of
+    records; this pulls them with the same cursor rules as /api/wave (a new
+    boot id restarts at the oldest held record, a jump in seq is counted as
+    a gap) and writes one row per second, split by the record's UTC day.
+    A day file is gzipped once rows for a later day arrive; MAINS_KEEP_DAYS
+    of 0 keeps everything. Firmware without the endpoint is left alone.
+    """
+
+    def __init__(self, station, path, keep_days=0, metrics=None):
+        self.station, self.path, self.keep_days = station, path, keep_days
+        self.metrics = metrics or Metrics()
+        os.makedirs(path, exist_ok=True)
+        self.state_path = os.path.join(path, "state.json")
+        self.boot, self.next = None, 0
+        try:
+            with open(self.state_path, encoding="utf-8") as f:
+                d = json.load(f)
+            self.boot, self.next = d.get("boot"), int(d.get("next", 0))
+        except (OSError, ValueError):
+            pass
+        self.day, self.f = None, None
+        # Gaps are counted once we know where we were: not on a cold start,
+        # where the ring simply begins wherever it begins.
+        self.counting = self.boot is not None
+
+    def poll(self, pages=10):
+        """Pull until the station has nothing pending, at most `pages` replies."""
+        for _ in range(pages):
+            asked = self.next
+            try:
+                r = self.station.get(f"/api/mains?since={asked}&max={MAINS_MAX}")
+            except (OSError, ValueError):
+                self.metrics.set("mains_archive_up", 0)
+                return
+            if not isinstance(r, dict) or not r.get("ok") or "rec" not in r:
+                self.metrics.set("mains_archive_up", 0)
+                return
+            if r.get("boot") != self.boot:
+                # A new station boot (or our first contact): its seq starts
+                # at 0, so take everything it holds. Records lost before a
+                # reboot can't be counted; ones lost after it can.
+                self.boot, self.next = r.get("boot"), 0
+                if asked != 0:
+                    continue
+            seq0 = int(r.get("seq0", 0))
+            if self.counting and seq0 > self.next:
+                self.metrics.inc("mains_gap_records_total", seq0 - self.next)
+            self.counting = True
+            for row in r["rec"]:
+                self._write(row)
+            self.metrics.inc("mains_records_total", len(r["rec"]))
+            self.metrics.set("mains_archive_up", 1)
+            self.next = int(r.get("next", seq0 + len(r["rec"])))
+            if self.f:
+                self.f.flush()
+                os.fsync(self.f.fileno())
+            self._save()
+            if int(r.get("pending", 0)) <= 0:
+                return
+
+    def _write(self, row):
+        utc_s, f_uhz, te_us, rms_10ns, points, edges, flags = row
+        t = datetime.fromtimestamp(utc_s, timezone.utc)
+        day = t.strftime("%Y-%m-%d")
+        if day != self.day:
+            self._roll(day)
+        te = "" if te_us is None else f"{te_us / 1000:.3f}"
+        self.f.write(f"{t.strftime('%Y-%m-%dT%H:%M:%SZ')},{60 + f_uhz / 1e6:.6f},{points},"
+                     f"{rms_10ns / 100:.2f},{edges},{te},{flags & 1},{MAINS_TQ.get((flags >> 4) & 3, 'none')}\n")
+
+    def _roll(self, day):
+        if self.f:
+            self.f.close()
+        self.day = day
+        full = os.path.join(self.path, f"{day}.csv")
+        new = not os.path.exists(full)
+        self.f = open(full, "a", encoding="utf-8")
+        if new:
+            self.f.write(MAINS_HEADER)
+        # Earlier days are complete once a later day's rows arrive: records
+        # come in time order. A day that comes back (a clock step) is added
+        # as another gzip member, which every reader concatenates.
+        for name in sorted(os.listdir(self.path)):
+            if name.endswith(".csv") and name[:10] < day:
+                src_path = os.path.join(self.path, name)
+                with open(src_path, "rb") as src, gzip.open(src_path + ".gz", "ab") as dst:
+                    shutil.copyfileobj(src, dst)
+                os.remove(src_path)
+        if self.keep_days > 0:
+            cutoff = (datetime.now(timezone.utc).timestamp() - self.keep_days * 86400)
+            for name in os.listdir(self.path):
+                if name.endswith(".csv.gz"):
+                    try:
+                        d = datetime.strptime(name[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                    except ValueError:
+                        continue
+                    if d.timestamp() < cutoff:
+                        os.remove(os.path.join(self.path, name))
+
+    def _save(self):
+        tmp = self.state_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"boot": self.boot, "next": self.next, "saved": time.time()}, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.state_path)
+
+    def close(self):
+        if self.f:
+            self.f.close()
+            self.f = None
+
+
 # ─── State ─────────────────────────────────────────────────────────────────
 
 class State:
@@ -584,6 +707,12 @@ def main():
                metrics=metrics)
     log.info("bridge: %s -> %s:%d as %s, since seq %d (boot %s)",
              station.url, dl.host, dl.port, ",".join(b.streamids), b.since, b.state.boot)
+    mains = None
+    if env("MAINS_ARCHIVE", "1") != "0":
+        mains = MainsArchive(station, os.path.join(env("DATA_DIR", "/data"), "mains"),
+                             keep_days=int(env("MAINS_KEEP_DAYS", "0")), metrics=metrics)
+    mains_s = float(env("MAINS_POLL_S", "10"))
+    next_mains = 0.0
 
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
@@ -595,11 +724,16 @@ def main():
         if time.monotonic() >= next_status:
             b.poll_status()
             next_status = time.monotonic() + status_s
+        if mains and time.monotonic() >= next_mains:
+            mains.poll()
+            next_mains = time.monotonic() + mains_s
         pending = b.step()
         if pending <= 0:
             stop.wait(poll_s)
     log.info("stopping: flushing open records")
     b.shutdown()
+    if mains:
+        mains.close()
 
 
 if __name__ == "__main__":
