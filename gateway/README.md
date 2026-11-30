@@ -6,7 +6,7 @@ There are two ways to get the stream to the outside:
 
 | Mode | Services | Who connects to what |
 |---|---|---|
-| Gateway (default) | `bridge`, `ringserver`, `sds-prune` | Clients connect to this host's SeedLink port, through a router port forward if they're on the internet |
+| Gateway (default) | `bridge`, `ringserver`, `sds-prune`, `helicorder`, `helicorder-web` | Clients connect to this host's SeedLink port, through a router port forward if they're on the internet |
 | Relay (`COMPOSE_PROFILES=relay`) | the above plus `slink2dali`, `autossh` | This host tunnels out to a VPS (see [`../examples/`](../examples/README.md)), and clients connect there. Nothing on the internet connects in |
 
 ```
@@ -23,6 +23,8 @@ station 192.168.1.50 ──HTTP pull──► bridge ──DataLink──► rin
 | `bridge` | built from `bridge/` | Polls `/api/wave`, journals raw replies, packs 512-byte Steim2 miniSEED 2 records, writes them to ringserver with acknowledgement |
 | `ringserver` | `earthscope/ringserver:4.5.6` | Ring buffer on disk, SDS archive of every record, SeedLink v3 and v4 on port 18000 |
 | `sds-prune` | `busybox:1.37.0` | Once a day, deletes SDS day files older than `SDS_KEEP_DAYS` (365 by default, about 10 GB). 0 keeps everything |
+| `helicorder` | built from `helicorder/` | Every 10 minutes, draws the last 24 h of each channel from the SDS archive as a helicorder image (one line per hour). No network |
+| `helicorder-web` | `busybox:1.37.0` | Serves the helicorder images and page on `LAN_ADDR:8088`, read-only |
 | `slink2dali` | built from `slink2dali/` (EarthScope v0.8) | Relay mode: reads local SeedLink, writes the relay's DataLink through the tunnel, resumes from its state file |
 | `autossh` | built from `autossh/` | Relay mode: keeps the SSH tunnel to the relay up. The key may open only that one forward |
 
@@ -60,7 +62,7 @@ On a Debian (or similar) box with Docker and the compose plugin:
 git clone https://github.com/vpatoka/esp32seismo.git && cd esp32seismo/gateway
 cp .env.example .env      # edit: DATA_ROOT, LAN_ADDR, VSEISMO_URL, SEED codes; leave COMPOSE_PROFILES empty
 D=$(grep ^DATA_ROOT .env | cut -d= -f2)
-sudo mkdir -p "$D"/ring "$D"/sds "$D"/bridge
+sudo mkdir -p "$D"/ring "$D"/sds "$D"/bridge "$D"/helicorder
 sudo chown -R 10000:10000 "$D"
 docker compose up -d --build
 ```
@@ -155,6 +157,19 @@ curl -s http://192.168.1.20:9108/metrics | grep -E 'records_sent|gap_samples|out
 
 To roll back, `git checkout "$old"` (or `git revert` the commit) and repeat the same action. Builds leave old image layers behind, which add up on a small eMMC: `docker image prune` removes the unused ones.
 
+## Helicorder (`:8088`)
+
+`http://LAN_ADDR:8088/` shows the last 24 hours of each channel the way a drum recorder or WinSDR does: one line per hour, UTC on the left with local time (`HELI_TZ`) under it, minute marks along the top, gaps left blank, and the largest value of the window with its time in the footer.
+
+- Read from the SDS archive every `HELI_INTERVAL_S` (600 s), so it shows what the archive holds, gaps included. It never talks to the station or ringserver.
+- Mean removed and a 2-pole 0.5 Hz high-pass (`HELI_HIGHPASS_HZ`, 0 for raw counts) against drift. The filter runs over each continuous stretch with 5 minutes of lead-in, so it doesn't restart at every hour.
+- The vertical scale follows the typical 2 s peak of the window, so a quiet day still shows its noise and one event doesn't flatten the rest. Swings beyond two line spacings are clipped.
+- Amplitudes are counts. Velocity needs each geophone's measured response (see `tools/stationxml`).
+- Each image and the page are written to a temporary name and renamed, so a browser never gets a half-written file. The page reloads every 5 minutes.
+- `HELI_TITLE` adds a line to the footer; it stays in `.env`.
+
+On the reference box (Atom x5-Z8350) check one pass before relying on the interval: `docker compose logs helicorder` prints the seconds per channel. On a desktop CPU a 24 h channel at 100 SPS takes about 1.5 s.
+
 ## Metrics (`:9108/metrics`)
 
 | Metric | Meaning |
@@ -176,6 +191,7 @@ To roll back, `git checkout "$old"` (or `git revert` the commit) and repeat the 
 | `bridge/journal/` | Every raw `/api/wave` reply, one NDJSON file per UTC day, gzipped at rollover, kept `JOURNAL_DAYS` |
 | `bridge/state.json` | Station boot id and per-channel cursor |
 | `ring/` | ringserver packet buffer (512 MB) |
+| `helicorder/` | One PNG per channel (`NET.STA.LOC.CHAN.png`) and `index.html`, rewritten every `HELI_INTERVAL_S` |
 | `slink2dali/` | Relay mode: its SeedLink state file |
 | `ssh/` | Relay mode: tunnel key and the relay's host key |
 

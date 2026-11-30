@@ -11,7 +11,11 @@
 # Relay mode: COMPOSE_PROFILES=relay in .env (or --profile relay) adds
 # slink2dali and autossh, and the stream goes out to the VPS instead.
 #
-# The only ports published are SeedLink and bridge metrics, on LAN_ADDR.
+# Both modes: helicorder draws 24 h images from the SDS archive, and
+# helicorder-web serves them on the LAN.
+#
+# The only ports published are SeedLink, bridge metrics and the helicorder
+# page, on LAN_ADDR.
 
 name: vseismo
 
@@ -84,6 +88,42 @@ services:
         done
     volumes:
       - ${DATA_ROOT}/sds:/data/sds
+
+  # Every HELI_INTERVAL_S: the last HELI_HOURS of each channel from the SDS
+  # archive, one PNG per channel plus index.html. Reads the archive only.
+  helicorder:
+    <<: *common
+    build: ./helicorder
+    image: vseismo/helicorder:local
+    network_mode: none
+    environment:
+      SDS_ROOT: /data/sds
+      OUT_DIR: /out
+      SEED_NET: ${SEED_NET}
+      SEED_STA: ${SEED_STA}
+      SEED_LOC: ${SEED_LOC}
+      SEED_CHAN: ${SEED_CHAN}
+      HELI_HOURS: ${HELI_HOURS:-24}
+      HELI_INTERVAL_S: ${HELI_INTERVAL_S:-600}
+      HELI_TZ: ${HELI_TZ:-UTC}
+      HELI_HIGHPASS_HZ: ${HELI_HIGHPASS_HZ:-0.5}
+      HELI_TITLE: ${HELI_TITLE:-}
+    volumes:
+      - ${DATA_ROOT}/sds:/data/sds:ro
+      - ${DATA_ROOT}/helicorder:/out
+
+  # Static files only: the helicorder images and page, on the LAN.
+  helicorder-web:
+    <<: *common
+    image: busybox:1.37.0
+    init: true
+    command: ["httpd", "-f", "-p", "8080", "-h", "/www"]
+    volumes:
+      - ${DATA_ROOT}/helicorder:/www:ro
+    ports:
+      - "${LAN_ADDR}:${HELI_PORT:-8088}:8080"
+    networks:
+      seismo: { ipv4_address: 172.30.78.30 }
 
   autossh:
     <<: *common

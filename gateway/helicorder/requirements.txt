@@ -1,0 +1,5 @@
+obspy==1.4.2
+# obspy 1.4.2 imports pkg_resources, which setuptools 81 dropped
+setuptools==75.8.0
+# zone data for HELI_TZ: the slim image has no system tzdata
+tzdata==2025.2
