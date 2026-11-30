@@ -86,7 +86,7 @@ The infrastructure (WiFi on 2.4 and 5 GHz, captive portal, OTA with rollback, US
 - **Hardware edge capture** (opt-in): DRDY and the 1 Hz edge latched by an MCPWM timer, free of interrupt jitter
 - **Mains frequency** (opt-in, `mains=1`): 60 Hz zero-cross on GPIO3, in one of two builds. The default build times each edge on the same capture timer, with grid time error, dip counting and a storm breaker that keeps a noisy input away from acquisition. The counting build (`-D VSEISMO_MAINS_PCNT_DIAG=ON`) counts pulses in hardware (PCNT) between 1 Hz reference edges: a hardware glitch filter removes the chatter, a 14 ms lockout drops extra edges inside a cycle, and a storm guard stops the counter if the input runs away. The accepted edges are also timed: a least-squares fit once a second gives the frequency to about 0.3 mHz, with 60 s mean, minimum and maximum, and the exact cycle count drives the mains clock and cross-checks the frequency. See `doc/API.md`, "/api/status: mains"
 - **Up to 44 minutes of history** at 100 SPS in PSRAM, with catch-up reads for a recorder that fell behind
-- **Tuning page**: live drum-recorder trace, per-channel readouts in counts, µV, mV and µm/s, a noise spectrum (under Noise diagnostics), settings, bench tests
+- **Tuning page**: live drum-recorder trace, per-channel readouts in counts, µV, mV and µm/s, a noise spectrum (under Noise diagnostics: Welch PSD of clean segments, with band RMS), settings, bench tests
 - **Bench tests** without a soldering iron: shorted inputs, test levels, offset zero, filter sync
 - **WiFi** on 2.4 and 5 GHz, IPv4 and IPv6, open setup AP with a captive portal
 - **OTA**: upload a `.bin` from the browser or curl, header checks before erase, rollback if the new image fails its self-test
@@ -272,7 +272,7 @@ C only, native IDF APIs, no Arduino, no managed components.
 
 - A drum-recorder trace of both channels, plus readouts in counts, µV at the ADC, mV at the amplifier and µm/s of ground velocity.
 - A mains panel with the DS3231 and TLV3501 clocks and a 10-minute deviation chart.
-- The noise spectrum sits in the collapsed Noise diagnostics panel and is computed only while open.
+- The noise spectrum sits in the collapsed Noise diagnostics panel and is computed only while open. It is a Welch PSD of the last 2 minutes: 10 s Hann segments with 50 % overlap, and only segments without a gap or a sample flagged gap, CRC, unsettled or clip (bench-input flags are kept, so a shorted-input floor still works). The caption gives the number of segments used and skipped, and the RMS and median ASD over 1 to 10 Hz and 5 to 35 Hz per channel, in counts or µV at the ADC. A channel with a resistor or short on its input is the electronics floor to compare the sensor channel with.
 - Panels for settings, bench tests, firmware updates and the log.
 - The page is one file with no external resources, and it shows the curl hints even with scripts off.
 
@@ -378,7 +378,8 @@ curl --data-binary @vseismo.cfg http://vseismo/api/config/import
 | `doc/API.md` | HTTP API contract |
 | `gateway/` | Gateway: bridge from `/api/wave` to miniSEED, ringserver, SDS archive, SeedLink (Docker Compose) |
 | `examples/` | Other setups: the gateway on a QNAP NAS in relay mode, and the public relay on an OpenBSD VPS |
-| `tools/stationxml/` | StationXML generator: full response from geophone to counts, read from the station's settings (ObsPy, Docker) |
+| `tools/stationxml/` | StationXML generator: full response from geophone to counts, read from the station's settings, per-channel sensor values and polarity (ObsPy, Docker) |
+| `tools/period_extend/` | Offline, experimental period extension of 4.5 Hz geophone records: miniSEED copies in, a new file with its own location code out, boost capped by the target corner (ObsPy, Docker) |
 | `partitions.csv` | Dual-slot OTA layout |
 | `hardware/carrier/` | Carrier board rev A: generator, schematic and placement drawings, KiCad netlist |
 
