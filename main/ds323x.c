@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Copyright (c) 2026 Vlad Patoka (VE3VPT) */
+/* Copyright (c) 2026 Vlad Patoka (VE3VPT) <https://www.patoka.ca> */
 /**
  * @file ds323x.c
  * @brief DS3231 / DS3231M / DS3232 driver. See ds323x.h.

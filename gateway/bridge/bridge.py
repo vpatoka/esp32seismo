@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Vlad Patoka (VE3VPT)
+# Copyright (c) 2026 Vlad Patoka (VE3VPT) <https://www.patoka.ca>
 """vseismo bridge: station /api/wave -> miniSEED 2 -> DataLink (ringserver).
 
 The station keeps 22 to 44 minutes of output samples and serves them by seq. We

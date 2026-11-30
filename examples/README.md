@@ -8,3 +8,7 @@ Other ways to run the [`gateway/`](../gateway/README.md) stack. The reference se
 | [`vps-relay/`](vps-relay/README.md) | The public end for relay mode: ringserver, pf, a restricted SSH tunnel user and StationXML on an OpenBSD VPS |
 
 Addresses and names in these files are placeholders (`192.168.1.x`, `relay.example.org`, `www.example.org`).
+
+---
+
+Part of [esp32seismo](https://github.com/vpatoka/esp32seismo) by Vlad Patoka, VE3VPT ([www.patoka.ca](https://www.patoka.ca)).

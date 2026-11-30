@@ -78,3 +78,7 @@ StationXML is versioned by date. Change `site.start` and regenerate when anythin
 | `site.example.yaml` | Site file template, EQAMP values from the "Chan1-10Hz" schematic (the fitted build), with the 18 Hz values in a comment |
 | `test_make_stationxml.py` | FIR matches the firmware, EQAMP model matches the schematic, sensitivity equals the chain product, corrections equal delays, coordinates rounded, schema-valid output, per-channel sensor values, polarity as orientation, unchanged output without the new keys |
 | `Dockerfile`, `requirements.txt` | ObsPy 1.4.2 image |
+
+---
+
+Part of [esp32seismo](https://github.com/vpatoka/esp32seismo) by Vlad Patoka, VE3VPT ([www.patoka.ca](https://www.patoka.ca)).

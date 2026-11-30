@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Copyright (c) 2026 Vlad Patoka (VE3VPT) */
+/* Copyright (c) 2026 Vlad Patoka (VE3VPT) <https://www.patoka.ca> */
 /**
  * @file io_map.h
  * @brief Pin map and hardware constants for vseismo (ESP32-C5-DevKitC-1-N8R8).

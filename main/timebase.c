@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Copyright (c) 2026 Vlad Patoka (VE3VPT) */
+/* Copyright (c) 2026 Vlad Patoka (VE3VPT) <https://www.patoka.ca> */
 /**
  * @file timebase.c
  * @brief SNTP, optional DS323x holdover, 1 Hz rate measurement. See timebase.h.

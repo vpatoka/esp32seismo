@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Vlad Patoka (VE3VPT)
+# Copyright (c) 2026 Vlad Patoka (VE3VPT) <https://www.patoka.ca>
 """Build FDSN StationXML for a vseismo station.
 
 The response chain per channel, ground velocity to counts:

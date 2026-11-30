@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Copyright (c) 2026 Vlad Patoka (VE3VPT) */
+/* Copyright (c) 2026 Vlad Patoka (VE3VPT) <https://www.patoka.ca> */
 /**
  * @file ads131m0x.c
  * @brief TI ADS131M0x driver. See ads131m0x.h.

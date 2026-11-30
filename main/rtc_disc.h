@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Copyright (c) 2026 Vlad Patoka (VE3VPT) */
+/* Copyright (c) 2026 Vlad Patoka (VE3VPT) <https://www.patoka.ca> */
 /**
  * @file rtc_disc.h
  * @brief DS3231 discipline: drift fit of UTC minus RTC and the aging decision.

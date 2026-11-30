@@ -208,3 +208,7 @@ Keep `chN_pga` at 1. Any PGA gain makes the ADC clip before the amplifier does: 
 - Any touch of a trimmer: new gain measurement, new `chN_amp`, new StationXML (change `site.start`, keep the old file)
 - Offset in an unheated enclosure: at the turn of each season. The gain doesn't drift measurably; the offset does
 - After replacing an op-amp or any filter part
+
+---
+
+Part of [esp32seismo](https://github.com/vpatoka/esp32seismo) by Vlad Patoka, VE3VPT ([www.patoka.ca](https://www.patoka.ca)).

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Vlad Patoka (VE3VPT)
+# Copyright (c) 2026 Vlad Patoka (VE3VPT) <https://www.patoka.ca>
 """Bridge tests against a model of the station ring and a recording DataLink.
 
 Run: python -m unittest -v test_bridge

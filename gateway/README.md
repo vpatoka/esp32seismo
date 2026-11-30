@@ -182,3 +182,7 @@ To roll back, `git checkout "$old"` (or `git revert` the commit) and repeat the 
 ## Codes
 
 `XX` is the FDSN test network code. Keep it until a receiving network assigns one, then change `SEED_NET` and the station's `network` setting together. `EH1` becomes `EHN` or `EHE` once the horizontal geophone's azimuth is measured.
+
+---
+
+Part of [esp32seismo](https://github.com/vpatoka/esp32seismo) by Vlad Patoka, VE3VPT ([www.patoka.ca](https://www.patoka.ca)).

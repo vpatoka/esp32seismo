@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Copyright (c) 2026 Vlad Patoka (VE3VPT) */
+/* Copyright (c) 2026 Vlad Patoka (VE3VPT) <https://www.patoka.ca> */
 /**
  * @file vseismo.c
  * @brief Two-channel geophone digitizer on ESP32-C5: boot, WiFi, LED, button, OTA self-test.
@@ -698,7 +698,7 @@ void app_main(void)
                  (unsigned long)hw.cpu_mhz, CONFIG_ESPTOOLPY_FLASHSIZE,
                  (unsigned long)(hw.psram_total / 1024), (unsigned long)(hw.int_free / 1024));
     }
-    ESP_LOGI(TAG, "  VE3VPT");
+    ESP_LOGI(TAG, "  VE3VPT  https://www.patoka.ca");
     ESP_LOGI(TAG, "==================================================");
 
     if (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT) {

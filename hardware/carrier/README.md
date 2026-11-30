@@ -471,3 +471,7 @@ None. The carrier matches [`main/io_map.h`](../../main/io_map.h). Settings that 
 
 - [Main README](../../README.md)
 - [HTTP API](../../doc/API.md)
+
+---
+
+Part of [esp32seismo](https://github.com/vpatoka/esp32seismo) by Vlad Patoka, VE3VPT ([www.patoka.ca](https://www.patoka.ca)).

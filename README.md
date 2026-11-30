@@ -414,13 +414,16 @@ curl --data-binary @vseismo.cfg http://vseismo/api/config/import
 
 MIT. See the SPDX headers in the sources.
 
-**Author:** Vlad Patoka, VE3VPT
+**Author:** Vlad Patoka, VE3VPT, [www.patoka.ca](https://www.patoka.ca)
+
+Designed and built by Vlad Patoka, VE3VPT, who builds measurement projects like this one for fun and cares about the details: sample timing to the microsecond, clocks disciplined against references, and the math behind every filter and fit. More projects and contact: [www.patoka.ca](https://www.patoka.ca).
 
 The amplifier and the PSN-ADC24 design are Larry Cochrane's (Webtronics). Their schematics and firmware are on his GitHub.
 
     ╔═══════════════════════════════════════════════════════════════════════╗
     ║                                                                       ║
     ║                              73 de VE3VPT                             ║
+    ║                             www.patoka.ca                             ║
     ║                                                                       ║
     ║                  "Larry's amplifier, TI's converter,                  ║
     ║                             a 2026 brain"                             ║

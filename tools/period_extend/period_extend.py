@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Vlad Patoka (VE3VPT)
+# Copyright (c) 2026 Vlad Patoka (VE3VPT) <https://www.patoka.ca>
 """Offline period extension for 4.5 Hz geophone records (miniSEED in, out).
 
 A moving-coil geophone's velocity response falls 12 dB per octave below its

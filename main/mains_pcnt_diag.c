@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Copyright (c) 2026 Vlad Patoka (VE3VPT) */
+/* Copyright (c) 2026 Vlad Patoka (VE3VPT) <https://www.patoka.ca> */
 /** @file mains_pcnt_diag.c
  *  @brief GPIO3 mains counter; the 1 Hz reference defines the gate.
  *

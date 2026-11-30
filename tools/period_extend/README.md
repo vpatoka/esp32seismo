@@ -51,3 +51,7 @@ wrote event_pe.mseed (1 traces, location PE)
 | `period_extend.py` | The tool |
 | `test_period_extend.py` | Boost equals (f_g / f_t)² at DC and stays under it, flat far above the corners, a 2 Hz signal comes back at the target response within 2 %, low targets refused without the flag, per-channel site values, CLI writes a copy and never over an input |
 | `Dockerfile`, `requirements.txt` | ObsPy 1.4.2 image; the tests run during the build |
+
+---
+
+Part of [esp32seismo](https://github.com/vpatoka/esp32seismo) by Vlad Patoka, VE3VPT ([www.patoka.ca](https://www.patoka.ca)).

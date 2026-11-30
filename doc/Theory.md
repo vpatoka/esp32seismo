@@ -1,6 +1,6 @@
 # vseismo: Theory of Operation
 
-Vlad Patoka, VE3VPT. Revision November 2026.
+Vlad Patoka, VE3VPT, [www.patoka.ca](https://www.patoka.ca). Revision November 2026.
 
 This document is the design basis for the vseismo digitizer: an ADS131M02 delta-sigma ADC read by an ESP32-C5, behind a Webtronics EQAMP and two 4.5 Hz geophones (vertical and horizontal). It covers the signal chain, the converter and its configuration, how samples are acquired and accounted for, the decimating filter, and the timing system that puts a UTC time on every output sample. Each part states the theory first, then what the firmware does with it, then the numbers.
 

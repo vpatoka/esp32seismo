@@ -315,3 +315,7 @@ curl --data-binary @build/vseismo.bin http://vseismo/api/fw/upload
 ```
 
 The image is checked (chip ID, app descriptor, project name `vseismo`) before anything is erased. The new image boots on probation. It must reach the network with the web server up and no Class-A fault within `CONFIG_SEISMO_OTA_VERIFY_S` (300 s), or the bootloader rolls back.
+
+---
+
+Part of [esp32seismo](https://github.com/vpatoka/esp32seismo) by Vlad Patoka, VE3VPT ([www.patoka.ca](https://www.patoka.ca)).
