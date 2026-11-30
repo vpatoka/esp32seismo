@@ -270,7 +270,7 @@ C only, native IDF APIs, no Arduino, no managed components.
 
 ### Web Page
 
-- A drum-recorder trace of both channels, plus readouts in counts, µV at the ADC, mV at the amplifier and µm/s of ground velocity.
+- A drum-recorder trace of both channels, plus readouts in counts, µV at the ADC, mV at the amplifier and µm/s of ground velocity. The trace is drawn on a time axis from each reply's `t0_us`: a gap keeps its real width (a light band, with its length when there's room), whether samples were lost or acquisition restarted with the sequence running on, and the UTC grid and flag bands stay on the same axis. Before the station has wall-clock time the axis runs on the sample count.
 - A mains panel with the DS3231 and TLV3501 clocks and a 10-minute deviation chart.
 - The noise spectrum sits in the collapsed Noise diagnostics panel and is computed only while open. It is a Welch PSD of the last 2 minutes: 10 s Hann segments with 50 % overlap, and only segments without a gap or a sample flagged gap, CRC, unsettled or clip (bench-input flags are kept, so a shorted-input floor still works). The caption gives the number of segments used and skipped, and the RMS and median ASD over 1 to 10 Hz and 5 to 35 Hz per channel, in counts or µV at the ADC. A channel with a resistor or short on its input is the electronics floor to compare the sensor channel with.
 - Panels for settings, bench tests, firmware updates and the log.

@@ -170,6 +170,8 @@ Mains clock:
 
 The station page displays the DS323x and TLV3501 clocks at whole-second resolution. With the counting build it also shows the last accepted pulse count and the mains-minus-station-UTC offset, and the chart caption gives the 1 s value, the 60 s mean and range and the count value. The mains chart uses `(freq_hz − 60) × 1000` mHz, with a zero line at nominal and gaps for unavailable readings; its 10-minute history is kept only in the browser tab.
 
+The frequency deviation and time error describe the grid. They are not a measure of electrical pickup or voltage transients inside the station: a mains disturbance that couples into the analog front end need not move the grid frequency at all, and a frequency excursion says nothing about what reached the ADC. Plotted on a common time axis with the seismic trace, the two can be compared for timing, not for cause.
+
 ## /api/wave
 
 ```

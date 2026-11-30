@@ -271,7 +271,12 @@ var FAULTS={0:'abnormal reset',1:'I2C init',2:'task init',7:'ADC not found',8:'R
   9:'RTC lost power',10:'I2C bus recovered',11:'1 Hz reference lost',12:'ADC CRC errors',
   13:'late ADC reads',14:'clipping',15:'no wall-clock time',16:'ADC reset or resynced itself',
   17:'mains input off (edge storm)'};
-var S={next:0,expect:null,fs:100,buf:[[],[]],flags:[],lastT:0,cfg:null,acq:null,status:null,dirty:true};
+/* buf, flags and t run in parallel. t is each sample's time in ms: UTC from
+   the reply's t0_us, or, before the station has wall-clock time, carried on
+   from the previous reply by the sample count. A NaN entry in all three is a
+   break: a seq gap, an epoch or time-quality change, or a time jump. */
+var S={next:0,expect:null,fs:100,buf:[[],[]],flags:[],t:[],lastEnd:0,utc:false,epoch:null,tq:null,
+  cfg:null,acq:null,status:null,dirty:true};
 var MAXSEC=120;
 
 function xhr(method,url,body,cb,ctype){
@@ -302,60 +307,78 @@ function fit(c){var r=c.getBoundingClientRect(),p=window.devicePixelRatio||1;
   if(c.width!==w||c.height!==h){c.width=w;c.height=h;}
   var g=c.getContext('2d');g.setTransform(p,0,0,p,0,0);return {g:g,w:r.width,h:r.height};}
 
+/* The drum is drawn on a time axis: the right edge is the newest sample and
+   the window reaches win seconds back from it. A gap keeps its real width
+   (pen up, a light band and its length when there's room); flag bands and
+   UTC lines follow the same axis. */
 function drawDrum(){
   var c=fit($('drum')),g=c.g,W=c.w,H=c.h;
-  var win=+$('win').value,fs=S.fs||100,N=Math.max(2,Math.round(win*fs));
+  var win=+$('win').value,fs=S.fs||100,per=1000/fs,winMs=win*1000,tn=S.lastEnd;
+  var X=function(t){return W-(tn-t)/winMs*W;};
   g.fillStyle=css('--paper');g.fillRect(0,0,W,H);
-  var lanes=2,lh=H/lanes,px=W/(N-1);
+  var lanes=2,lh=H/lanes,T=S.t,len=T.length;
   // second lines, then 10 s lines aligned to UTC when time is known
   g.lineWidth=1;
   var step=win>60?5:1;
-  for(var s=0;s<=win;s+=step){var x=W-s*fs*px;g.strokeStyle=css('--grid');
+  for(var s=0;s<=win;s+=step){var x=W-s/win*W;g.strokeStyle=css('--grid');
     g.beginPath();g.moveTo(Math.round(x)+.5,0);g.lineTo(Math.round(x)+.5,H);g.stroke();}
   g.font='11px system-ui,sans-serif';g.fillStyle=css('--muted');
   var major=win>=60?10000:5000;
-  if(S.lastT){var t=Math.floor(S.lastT/major)*major;
-    for(;S.lastT-t<=win*1000;t-=major){var x2=W-(S.lastT-t)/1000*fs*px;
+  if(S.utc&&len){var t=Math.floor(tn/major)*major;
+    for(;tn-t<=winMs;t-=major){var x2=X(t);
       g.strokeStyle=css('--grid2');g.beginPath();g.moveTo(Math.round(x2)+.5,0);g.lineTo(Math.round(x2)+.5,H);g.stroke();
       if(x2>40)g.fillText(utcStr(t),x2+4,H-6);}}
   for(var L=1;L<lanes;L++){g.strokeStyle=css('--grid2');g.beginPath();g.moveTo(0,L*lh+.5);g.lineTo(W,L*lh+.5);g.stroke();}
+
+  // first sample inside the window
+  var o=len;while(o>0&&(isNaN(T[o-1])||T[o-1]>=tn-winMs))o--;
+  while(o<len&&isNaN(T[o]))o++;
+
+  // Gaps: neighbouring samples more than 1.5 periods apart, across a break or not.
+  var gaps=[],prev=NaN,i;
+  for(i=o;i<len;i++){if(isNaN(T[i]))continue;if(!isNaN(prev)&&T[i]-prev>1.5*per)gaps.push([prev,T[i]]);prev=T[i];}
+  gaps.forEach(function(gp){var xa=X(gp[0]),xb=X(gp[1]);
+    g.globalAlpha=.08;g.fillStyle=css('--text');g.fillRect(xa,0,xb-xa,H);g.globalAlpha=1;
+    var lab=fmt((gp[1]-gp[0])/1000,1)+' s gap';g.font='11px system-ui,sans-serif';
+    if(xb-xa>g.measureText(lab).width+8){g.fillStyle=css('--muted');g.fillText(lab,(xa+xb)/2-g.measureText(lab).width/2,lh-6);}});
 
   // Flagged samples (wave flags): amber = held input (gap, CRC, settling),
   // violet = bench input (mux short or test signal on either channel). Clipping
   // stays in the data and the readouts but gets no band.
   // Runs of the same kind merge into one band; a band is at least 2 px so one sample shows.
-  var fb=S.flags,fn=Math.min(fb.length,N),fo=fb.length-fn,fi=0;
+  var fb=S.flags;
   var kindOf=function(f){f&=0x37;return !f?null:(f&0x30)?'--test':'--warn';};
   g.globalAlpha=.22;
-  while(fi<fn){var kd=kindOf(fb[fo+fi]);if(!kd){fi++;continue;}
-    var fj=fi;while(fj+1<fn&&kindOf(fb[fo+fj+1])===kd)fj++;
-    var xa=W-(fn-1-fi)*px-px/2,xb=W-(fn-1-fj)*px+px/2;
-    g.fillStyle=css(kd);g.fillRect(xa,0,Math.max(2,xb-xa),H);fi=fj+1;}
+  for(i=o;i<len;){var kd=isNaN(T[i])?null:kindOf(fb[i]);if(!kd){i++;continue;}
+    var j=i;while(j+1<len&&!isNaN(T[j+1])&&T[j+1]-T[j]<=1.5*per&&kindOf(fb[j+1])===kd)j++;
+    var xa=X(T[i])-W*per/winMs/2,xb=X(T[j])+W*per/winMs/2;
+    g.fillStyle=css(kd);g.fillRect(xa,0,Math.max(2,xb-xa),H);i=j+1;}
   g.globalAlpha=1;
 
   var names=S.cfg?S.cfg.ch.map(function(c){return c.name;}):['Z','H'];
   for(var ch=0;ch<2;ch++){
-    var b=S.buf[ch],n=Math.min(b.length,N),o=b.length-n,mean=0,cnt=0,i;
-    if($('demean').checked){for(i=o;i<b.length;i++)if(!isNaN(b[i])){mean+=b[i];cnt++;}
+    var b=S.buf[ch],mean=0,cnt=0;
+    if($('demean').checked){for(i=o;i<len;i++)if(!isNaN(b[i])){mean+=b[i];cnt++;}
       mean=cnt?mean/cnt:0;}
     var sc=$('scale').value,amp;
-    if(sc==='auto'){amp=10;for(i=o;i<b.length;i++)if(!isNaN(b[i]))amp=Math.max(amp,Math.abs(b[i]-mean));amp*=1.15;}
+    if(sc==='auto'){amp=10;for(i=o;i<len;i++)if(!isNaN(b[i]))amp=Math.max(amp,Math.abs(b[i]-mean));amp*=1.15;}
     else amp=+sc;
     var mid=ch*lh+lh/2,k=(lh/2-6)/amp,ink=css(ch?'--ink1':'--ink0');
     g.strokeStyle=css('--grid');g.beginPath();g.moveTo(0,mid+.5);g.lineTo(W,mid+.5);g.stroke();
     g.strokeStyle=ink;g.lineWidth=1.3;g.lineJoin='round';g.beginPath();
-    var pen=false,lx=0,ly=mid;
-    for(i=0;i<n;i++){var v=b[o+i];var x3=W-(n-1-i)*px;
-      if(isNaN(v)){pen=false;continue;}
-      var y=mid-(v-mean)*k;y=Math.max(ch*lh+1,Math.min((ch+1)*lh-1,y));
-      if(pen)g.lineTo(x3,y);else g.moveTo(x3,y);pen=true;lx=x3;ly=y;}
+    var pen=false,lx=0,ly=mid,lt=NaN;
+    for(i=o;i<len;i++){var v=b[i],tt=T[i];
+      if(isNaN(v)||isNaN(tt)){pen=false;continue;}
+      if(pen&&tt-lt>1.5*per)pen=false;
+      var x3=X(tt),y=mid-(v-mean)*k;y=Math.max(ch*lh+1,Math.min((ch+1)*lh-1,y));
+      if(pen)g.lineTo(x3,y);else g.moveTo(x3,y);pen=true;lx=x3;ly=y;lt=tt;}
     g.stroke();
-    if(n){g.fillStyle=ink;g.beginPath();g.arc(Math.min(lx,W-4),ly,3.2,0,6.2832);g.fill();}
+    if(o<len){g.fillStyle=ink;g.beginPath();g.arc(Math.min(lx,W-4),ly,3.2,0,6.2832);g.fill();}
     g.fillStyle=ink;g.font='600 13px system-ui,sans-serif';g.fillText(names[ch]||('CH'+ch),8,ch*lh+18);
     g.fillStyle=css('--muted');g.font='11px system-ui,sans-serif';
     var lsb=S.acq&&S.acq.ch[ch]?S.acq.ch[ch].lsb_uv:0;
-    var lab='±'+grp(amp)+' counts'+(lsb?'  ('+fmtV(amp*lsb)+' at ADC)':'');
-    g.fillText(lab,8,ch*lh+33);
+    var lab2='±'+grp(amp)+' counts'+(lsb?'  ('+fmtV(amp*lsb)+' at ADC)':'');
+    g.fillText(lab2,8,ch*lh+33);
   }
   if(!S.buf[0].length){g.fillStyle=css('--muted');g.font='14px system-ui,sans-serif';
     g.fillText('Waiting for samples. If this stays empty, check the ADC line above.',16,H/2+5);}
@@ -437,15 +460,26 @@ function poll(){
   xhr('GET','/api/wave?since='+S.next+'&max=1000',null,function(err,d){
     if(err||!d){setTimeout(poll,1500);return;}
     if(d.n>0){
-      if(S.expect!==null&&d.seq0!==S.expect){S.buf[0].push(NaN);S.buf[1].push(NaN);S.flags.push(0);}
-      var fl=d.flags||[];                       // absent on firmware before the flags field
-      for(var i=0;i<d.n;i++){S.buf[0].push(d.ch0[i]);S.buf[1].push(d.ch1[i]);S.flags.push(fl[i]|0);}
-      S.expect=d.seq0+d.n;
       if(d.fs>0)S.fs=d.fs;
-      if(d.t0)S.lastT=d.t0+(d.n-1)*1000/S.fs;
-      var cap=Math.round(MAXSEC*S.fs)+8;
-      for(var c=0;c<2;c++)if(S.buf[c].length>cap)S.buf[c].splice(0,S.buf[c].length-cap);
-      if(S.flags.length>cap)S.flags.splice(0,S.flags.length-cap);
+      var per=1000/S.fs,t0=d.t0_us?d.t0_us/1000:(d.t0||0),brk=false;
+      if(S.expect!==null){
+        brk=d.seq0!==S.expect||(d.epoch!==undefined&&d.epoch!==S.epoch)||d.tq!==S.tq||
+          (t0>0&&S.utc&&Math.abs(t0-(S.lastEnd+per))>per/2);
+      }
+      if(!(t0>0)){                              // no wall-clock time: carry on by sample count
+        var miss=S.expect!==null?Math.max(0,d.seq0-S.expect):0;
+        t0=S.expect!==null&&!S.utc?S.lastEnd+(miss+1)*per:0;
+        S.utc=false;
+      }else S.utc=true;
+      if(brk){S.buf[0].push(NaN);S.buf[1].push(NaN);S.flags.push(0);S.t.push(NaN);}
+      var fl=d.flags||[];                       // absent on firmware before the flags field
+      for(var i=0;i<d.n;i++){S.buf[0].push(d.ch0[i]);S.buf[1].push(d.ch1[i]);S.flags.push(fl[i]|0);S.t.push(t0+i*per);}
+      S.expect=d.seq0+d.n;S.epoch=d.epoch;S.tq=d.tq;S.lastEnd=t0+(d.n-1)*per;
+      // keep MAXSEC by time (a gap uses up window, not samples), and a count cap
+      var keep=S.lastEnd-MAXSEC*1000,cut=0,cap=Math.round(MAXSEC*S.fs)+8;
+      while(cut<S.t.length&&!(S.t[cut]>=keep))cut++;
+      cut=Math.max(cut,S.t.length-cap);
+      if(cut>0){S.buf[0].splice(0,cut);S.buf[1].splice(0,cut);S.flags.splice(0,cut);S.t.splice(0,cut);}
       S.dirty=true;
     }
     S.next=d.next;
