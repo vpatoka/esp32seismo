@@ -47,6 +47,25 @@ Offline, `--config-json` takes a saved `{"config": <GET /api/config>, "acq": <GE
 
 The output is validated against the FDSN StationXML schema before it is written. Check the plot: a band from about 4 to 9 Hz peaking near 6 Hz, falling 12 dB per octave below the 4.5 Hz geophone corner, and steeply above 9 Hz (-5 dB at 10 Hz, about -29 dB at 15 Hz).
 
+## Per-channel sensor and polarity
+
+The shared `sensor` block covers both channels unless a channel has its own. Z and H here are different elements (a Lipe on Z, an LGT-4.5H on H), so once their natural frequency and damping are measured, give each channel its values:
+
+```yaml
+channels:
+  - {code: EHZ, adc_channel: 0, azimuth: 0, dip: -90, polarity: reversed,
+     sensor: {description: "Lipe 4.5 Hz vertical", natural_hz: 4.5, damping: 0.6, measured: false}}
+  - {code: EH1, adc_channel: 1, azimuth: null, dip: 0,
+     sensor: {description: "LGT-4.5H", natural_hz: 4.5, damping: 0.6, measured: false}}
+```
+
+- A channel's `sensor` values override the shared ones; anything it leaves out comes from the shared block.
+- `measured: false` adds a comment that the natural frequency and damping are nominal.
+- `polarity` is `normal` (default) or `reversed`, and should only be set once measured (a tap test or a known event). SEED readers expect a reversed output as orientation, so a reversed vertical is written with dip +90 and a reversed horizontal with its azimuth turned by 180 degrees, each with a comment. A reversed horizontal without a measured azimuth gets only the comment.
+- A site file without these keys gives the same file as before.
+
+This documents the instrument as it is: gain, amplitude and phase response, and polarity per channel. Until the values are measured, generate with `--draft` and keep the file for experiments, not for calibrated velocity.
+
 ## When to make a new file
 
 StationXML is versioned by date. Change `site.start` and regenerate when anything in the chain changes: amplifier gain, geophone, orientation, location, sample rate. Keep the old file: data recorded before the change still needs it.
@@ -57,5 +76,5 @@ StationXML is versioned by date. Change `site.start` and regenerate when anythin
 |---|---|
 | `make_stationxml.py` | The generator |
 | `site.example.yaml` | Site file template, EQAMP values from the "Chan1-10Hz" schematic (the fitted build), with the 18 Hz values in a comment |
-| `test_make_stationxml.py` | FIR matches the firmware, EQAMP model matches the schematic, sensitivity equals the chain product, corrections equal delays, coordinates rounded, schema-valid output |
+| `test_make_stationxml.py` | FIR matches the firmware, EQAMP model matches the schematic, sensitivity equals the chain product, corrections equal delays, coordinates rounded, schema-valid output, per-channel sensor values, polarity as orientation, unchanged output without the new keys |
 | `Dockerfile`, `requirements.txt` | ObsPy 1.4.2 image |

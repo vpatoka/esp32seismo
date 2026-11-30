@@ -165,6 +165,64 @@ class Build(unittest.TestCase):
         with self.assertRaises(ValueError):
             mk.build(CFG, ACQ, s, created="2026-01-01")
 
+    def test_default_site_unchanged_by_sensor_options(self):
+        """No per-channel keys: shared sensor, no polarity or sensor comments."""
+        inv, _ = mk.build(CFG, ACQ, site())
+        chans = inv[0][0].channels
+        self.assertEqual([c.dip for c in chans], [-90.0, 0.0])
+        self.assertEqual(chans[0].sensor.description, chans[1].sensor.description)
+        for c in chans:
+            for cm in c.comments:
+                self.assertNotIn("Polarity", cm.value)
+                self.assertNotIn("nominal", cm.value)
+
+    def test_per_channel_sensor_overrides_shared(self):
+        s = site()
+        s["channels"][1]["sensor"] = {"description": "LGT-4.5H", "natural_hz": 4.0, "damping": 0.35}
+        inv, _ = mk.build(CFG, ACQ, s)
+        z, h = inv[0][0].channels
+        self.assertEqual(h.sensor.description, "LGT-4.5H")
+        self.assertNotEqual(z.sensor.description, "LGT-4.5H")
+        pz_z, pz_h = z.response.response_stages[0], h.response.response_stages[0]
+        self.assertAlmostEqual(abs(pz_h.poles[0]), 2 * math.pi * 4.0, places=6)
+        self.assertAlmostEqual(abs(pz_z.poles[0]), 2 * math.pi * 4.5, places=6)
+        self.assertAlmostEqual(-pz_h.poles[0].real / abs(pz_h.poles[0]), 0.35, places=6)
+
+    def test_reversed_vertical_flips_dip(self):
+        s = site()
+        s["channels"][0]["polarity"] = "reversed"
+        inv, _ = mk.build(CFG, ACQ, s)
+        z = inv[0][0].channels[0]
+        self.assertEqual(z.dip, 90.0)
+        self.assertTrue(any("Polarity reversed" in c.value for c in z.comments))
+
+    def test_reversed_horizontal_turns_azimuth(self):
+        s = site()
+        s["channels"][1]["azimuth"] = 30
+        s["channels"][1]["polarity"] = "reversed"
+        h = mk.build(CFG, ACQ, s)[0][0][0].channels[1]
+        self.assertEqual(h.azimuth, 210.0)
+        self.assertEqual(h.dip, 0.0)
+
+    def test_reversed_horizontal_without_azimuth_is_noted(self):
+        s = site()
+        s["channels"][1]["polarity"] = "reversed"
+        h = mk.build(CFG, ACQ, s)[0][0][0].channels[1]
+        self.assertIsNone(h.azimuth)
+        self.assertTrue(any("azimuth not measured" in c.value for c in h.comments))
+
+    def test_bad_polarity_refused(self):
+        s = site()
+        s["channels"][0]["polarity"] = "upside"
+        with self.assertRaises(ValueError):
+            mk.build(CFG, ACQ, s)
+
+    def test_nominal_sensor_is_marked(self):
+        s = site()
+        s["channels"][0]["sensor"] = {"measured": False}
+        z = mk.build(CFG, ACQ, s)[0][0][0].channels[0]
+        self.assertTrue(any("nominal, not measured" in c.value for c in z.comments))
+
     def test_writes_valid_stationxml(self):
         inv, _ = mk.build(CFG, ACQ, site(), created="2026-01-01")
         with tempfile.TemporaryDirectory() as d:

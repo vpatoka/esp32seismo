@@ -214,8 +214,47 @@ class NotCalibrated(Exception):
     pass
 
 
-def channel_response(cfg_ch, cfg, acq, site, draft):
-    sensor, amp, div = site["sensor"], site["amplifier"], site["divider"]
+def channel_sensor(site, ch):
+    """The channel's geophone: the shared sensor block with the channel's own
+    sensor values on top. Z and H are often different elements."""
+    merged = dict(site["sensor"])
+    merged.update(ch.get("sensor") or {})
+    return merged
+
+
+POLARITIES = ("normal", "reversed")
+
+
+def oriented(ch):
+    """(azimuth, dip, comments) with the channel's polarity applied.
+
+    SEED expresses a reversed output through the orientation, which every
+    reader honours: a vertical whose output falls for upward motion is dip
+    +90 (down), a reversed horizontal points the other way. A negative
+    sensitivity would say the same but many tools mishandle it.
+    """
+    pol = ch.get("polarity", "normal")
+    if pol not in POLARITIES:
+        raise ValueError(f"channel {ch['code']}: polarity must be one of {POLARITIES}, not {pol!r}")
+    az = ch.get("azimuth")
+    az = float(az) if az is not None else None
+    dip = float(ch["dip"])
+    notes = []
+    if pol == "reversed":
+        if abs(dip) == 90.0:
+            dip = -dip
+            notes.append("Polarity reversed: dip flipped, the output rises for motion along the stated dip")
+        elif az is not None:
+            az = (az + 180.0) % 360.0
+            notes.append("Polarity reversed: azimuth turned by 180 degrees")
+        else:
+            notes.append("Polarity reversed; azimuth not measured, turn it by 180 degrees once it is")
+    return az, dip, notes
+
+
+def channel_response(cfg_ch, cfg, acq, site, draft, sensor=None):
+    sensor = sensor or site["sensor"]
+    amp, div = site["amplifier"], site["divider"]
     fn = float(site.get("normalization_hz", 10.0))
     sens = float(cfg_ch.get("sens") or 0)
     gain = float(cfg_ch.get("amp") or 0)
@@ -317,23 +356,30 @@ def build(cfg, acq, site, draft=False, created=None):
     channels, report = [], []
     for ch in site["channels"]:
         cfg_ch = cfg["ch"][ch["adc_channel"]]
-        resp, fs_out, delay = channel_response(cfg_ch, cfg, acq, site, draft)
-        az = ch.get("azimuth")
+        sensor = channel_sensor(site, ch)
+        resp, fs_out, delay = channel_response(cfg_ch, cfg, acq, site, draft, sensor)
+        az, dip, notes = oriented(ch)
         channels.append(Channel(
             code=ch["code"], location_code=loc, latitude=lat, longitude=lon,
             elevation=elev, depth=float(s.get("depth_m", 0.0)),
             # Unknown azimuth is left out, not set to 0: rotation code would
             # take a 0 as true north and quietly return wrong components.
-            azimuth=float(az) if az is not None else None, dip=float(ch["dip"]),
+            azimuth=az, dip=dip,
             sample_rate=fs_out, start_date=start,
             types=["CONTINUOUS", "GEOPHYSICAL"],
-            sensor=Equipment(type="Geophone", description=site["sensor"]["description"]),
+            sensor=Equipment(type="Geophone", description=sensor["description"]),
             data_logger=Equipment(type="Digitizer", description=site.get("datalogger", "vseismo ESP32-C5 + ADS131M02")),
             pre_amplifier=Equipment(type="Amplifier", description=site["amplifier"]["description"]),
             response=resp,
             comments=[]))
         if az is None:
             channels[-1].comments.append(Comment("Azimuth not yet measured; omitted"))
+        for n in notes:
+            channels[-1].comments.append(Comment(n))
+        if sensor.get("measured") is False:
+            channels[-1].comments.append(Comment(
+                f"Geophone natural frequency {sensor['natural_hz']} Hz and damping {sensor['damping']} "
+                "are nominal, not measured"))
         report.append((ch["code"], resp.instrument_sensitivity.value, fs_out, delay))
 
     station = Station(
@@ -380,6 +426,8 @@ def main(argv=None):
         inv, report = build(cfg, acq, site, draft=args.draft)
     except NotCalibrated as e:
         sys.exit(f"{e}. Set chN_amp and chN_sens on the station, or pass --draft.")
+    except ValueError as e:
+        sys.exit(f"site file: {e}")
 
     inv.write(args.output, format="STATIONXML", validate=True)
     for code, sens, fs, delay in report:

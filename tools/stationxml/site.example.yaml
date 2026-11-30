@@ -32,6 +32,18 @@ source: "vseismo"
 channels:
   - {code: EHZ, adc_channel: 0, azimuth: 0, dip: -90}
   - {code: EH1, adc_channel: 1, azimuth: null, dip: 0}
+# Per channel, optional:
+#   polarity: normal | reversed. Measure it (a tap test, or a known event)
+#     before claiming either. Reversed is written as SEED orientation: a
+#     vertical gets dip +90, a horizontal azimuth + 180. Default normal.
+#   sensor: values that override the shared sensor block below for this
+#     channel only, e.g. when Z and H are different elements:
+#  - code: EHZ
+#    adc_channel: 0
+#    azimuth: 0
+#    dip: -90
+#    polarity: reversed
+#    sensor: {description: "Lipe 4.5 Hz vertical element", natural_hz: 4.5, damping: 0.6, measured: false}
 
 # Frequency the stage gains and the overall sensitivity are quoted at. Keep
 # it inside the passband: with the 10 Hz EQAMP build and a 4.5 Hz geophone
@@ -39,12 +51,14 @@ channels:
 normalization_hz: 6.0
 
 sensor:
-  # One block covers both channels. This station has a Lipe 4.5 Hz element on
-  # Z and an LGT-4.5H on H; the per-channel gain comes from chN_sens, but the
-  # poles (natural_hz, damping) are shared. Use the measured values.
+  # Shared by both channels unless a channel has its own sensor block
+  # (above). This station has a Lipe 4.5 Hz element on Z and an LGT-4.5H on
+  # H; the gain comes from chN_sens per channel. Use measured values, and
+  # set measured: false to have the file say they are nominal.
   description: "4.5 Hz moving-coil geophone"
   natural_hz: 4.5
   damping: 0.6            # fraction of critical, as loaded by the amplifier input
+  #measured: false        # optional: adds a 'nominal, not measured' comment
   # Used only with --draft while the station's chN_sens is 0. V/(m/s) as
   # loaded by the amplifier input (EQAMP: 10k). Coil variants differ: check
   # your geophone's label or measure, then set chN_sens on the station.
