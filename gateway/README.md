@@ -23,7 +23,7 @@ station 192.168.1.50 ──HTTP pull──► bridge ──DataLink──► rin
 | `bridge` | built from `bridge/` | Polls `/api/wave`, journals raw replies, packs 512-byte Steim2 miniSEED 2 records, writes them to ringserver with acknowledgement |
 | `ringserver` | `earthscope/ringserver:4.5.6` | Ring buffer on disk, SDS archive of every record, SeedLink v3 and v4 on port 18000 |
 | `sds-prune` | `busybox:1.37.0` | Once a day, deletes SDS day files older than `SDS_KEEP_DAYS` (365 by default, about 10 GB). 0 keeps everything |
-| `helicorder` | built from `helicorder/` | Every 10 minutes, draws the last 24 h of each channel from the SDS archive as a helicorder image (one line per hour). No network |
+| `helicorder` | built from `helicorder/` | Every 10 minutes, draws the last 24 h of each channel from the SDS archive as a helicorder image (one line per hour), and the mains frequency from the bridge's per-second archive. No network |
 | `helicorder-web` | `busybox:1.37.0` | Serves the helicorder images and page on `LAN_ADDR:8088`, read-only |
 | `slink2dali` | built from `slink2dali/` (EarthScope v0.8) | Relay mode: reads local SeedLink, writes the relay's DataLink through the tunnel, resumes from its state file |
 | `autossh` | built from `autossh/` | Relay mode: keeps the SSH tunnel to the relay up. The key may open only that one forward |
@@ -167,6 +167,8 @@ To roll back, `git checkout "$old"` (or `git revert` the commit) and repeat the 
 - Amplitudes are counts. Velocity needs each geophone's measured response (see `tools/stationxml`).
 - Each image and the page are written to a temporary name and renamed, so a browser never gets a half-written file. The page reloads every 5 minutes.
 - `HELI_TITLE` adds a line to the footer; it stays in `.env`.
+
+The page also shows `mains.png`, the last 24 hours of mains frequency from the bridge's per-second CSVs (see "Mains frequency archive"): the deviation from 60 Hz in mHz as 1 s values with their 60 s mean over a zero line, and the time error under it, on the same UTC and local time axis. Gaps longer than 5 s stay blank, and the footer gives the mean, minimum and maximum frequency and how much of the window the archive covers. The chart appears once the archive has rows; until then the page shows the seismic channels only.
 
 On the reference box (Atom x5-Z8350) check one pass before relying on the interval: `docker compose logs helicorder` prints the seconds per channel. On a desktop CPU a 24 h channel at 100 SPS takes about 1.5 s.
 

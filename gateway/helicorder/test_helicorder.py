@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Checks for helicorder.py. Run: python -m unittest -v test_helicorder"""
 
+import gzip
 import os
 import tempfile
 import unittest
@@ -94,6 +95,85 @@ class Render(unittest.TestCase):
         cfg = dict(self.cfg, highpass=0.0)
         r = hc.render(cfg, "EHZ", END)
         self.assertGreater(r["peak"], 7000)
+
+
+HEADER = "utc,freq_hz,fit_points,fit_rms_us,edges,time_error_ms,corrected,time_quality\n"
+
+
+def mains_rows(t0, seconds, skip=()):
+    rows = []
+    for k in range(seconds):
+        if any(a <= k < b for a, b in skip):
+            continue
+        t = t0 + k
+        f = 60.0 + 0.02 * np.sin(2 * np.pi * k / 1800.0)
+        te = "" if k < 60 else f"{(k - 60) * 0.5:.3f}"
+        rows.append(f"{t.strftime('%Y-%m-%dT%H:%M:%SZ')},{f:.6f},60,12.50,60,{te},1,ntp\n")
+    return rows
+
+
+class Mains(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = os.path.join(self.tmp.name, "mains")
+        self.out = os.path.join(self.tmp.name, "out")
+        os.makedirs(self.dir)
+        os.makedirs(self.out)
+        self.cfg = {"sds": os.path.join(self.tmp.name, "sds"), "out": self.out, "net": "XX", "sta": "VSEIS",
+                    "loc": "00", "chans": [], "hours": 24, "interval": 600, "tz": "America/Toronto",
+                    "highpass": 0.5, "title": "", "mains_dir": self.dir}
+        # 2 h ending at 01:00 UTC on Nov 30: the first hour in yesterday's
+        # gzipped file (two members, as after a clock step), the second in
+        # today's plain file, with a 10-minute gap in it.
+        self.end = UTCDateTime("2026-11-30T01:00:00")
+        rows = mains_rows(self.end - 7200, 7200, skip=[(4200, 4800)])
+        y, t = [r for r in rows if r.startswith("2026-11-29")], [r for r in rows if r.startswith("2026-11-30")]
+        half = len(y) // 2
+        with gzip.open(os.path.join(self.dir, "2026-11-29.csv.gz"), "wt", encoding="utf-8") as f:
+            f.write(HEADER + "".join(y[:half]))
+        with gzip.open(os.path.join(self.dir, "2026-11-29.csv.gz"), "at", encoding="utf-8") as f:
+            f.write(HEADER + "".join(y[half:]))
+        with open(os.path.join(self.dir, "2026-11-30.csv"), "w", encoding="utf-8") as f:
+            f.write(HEADER + "".join(t))
+        self.expected = len(rows)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_loads_both_files_in_order(self):
+        t, f, te = hc.load_mains(self.dir, self.end - 86400, self.end)
+        self.assertEqual(len(t), self.expected)
+        self.assertTrue(np.all(np.diff(t) > 0))
+        self.assertTrue(np.isnan(te[0]) and not np.isnan(te[-1]))
+
+    def test_render_summary_and_image(self):
+        r = hc.render_mains(self.cfg, self.end)
+        self.assertEqual(r["rows"], self.expected)
+        self.assertEqual(r["pieces"], 2, "the 10-minute gap must break the line")
+        self.assertAlmostEqual(r["max"], 60.02, places=3)
+        self.assertAlmostEqual(r["min"], 59.98, places=3)
+        self.assertAlmostEqual(r["covered"], self.expected / 86400, places=4)
+        img = mpimg.imread(r["path"])
+        self.assertEqual(img.shape[:2], (hc.MAINS_HEIGHT_PX, hc.WIDTH_PX))
+
+    def test_block_mean(self):
+        t = np.arange(0, 180, 1.0)
+        tm, m = hc.block_mean(t, t, 60)
+        self.assertEqual(list(m), [29.5, 89.5, 149.5])
+
+    def test_no_rows_no_image(self):
+        cfg = dict(self.cfg, mains_dir=os.path.join(self.tmp.name, "empty"))
+        os.makedirs(cfg["mains_dir"])
+        self.assertIsNone(hc.render_mains(cfg, self.end))
+        self.assertFalse(os.path.exists(os.path.join(self.out, "mains.png")))
+
+    def test_index_lists_mains(self):
+        res = hc.run_once(self.cfg, self.end, log=lambda m: None)
+        self.assertEqual([r["id"] for r in res], ["Mains frequency"])
+        with open(os.path.join(self.out, "index.html"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn('src="mains.png', page)
+        self.assertIn(f'height="{hc.MAINS_HEIGHT_PX}"', page)
 
 
 if __name__ == "__main__":

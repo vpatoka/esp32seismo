@@ -90,7 +90,8 @@ services:
       - ${DATA_ROOT}/sds:/data/sds
 
   # Every HELI_INTERVAL_S: the last HELI_HOURS of each channel from the SDS
-  # archive, one PNG per channel plus index.html. Reads the archive only.
+  # archive, one PNG per channel, the mains frequency chart from the bridge's
+  # per-second CSVs, and index.html. Reads both archives only.
   helicorder:
     <<: *common
     build: ./helicorder
@@ -108,8 +109,10 @@ services:
       HELI_TZ: ${HELI_TZ:-UTC}
       HELI_HIGHPASS_HZ: ${HELI_HIGHPASS_HZ:-0.5}
       HELI_TITLE: ${HELI_TITLE:-}
+      MAINS_DIR: /data/mains
     volumes:
       - ${DATA_ROOT}/sds:/data/sds:ro
+      - ${DATA_ROOT}/bridge/mains:/data/mains:ro
       - ${DATA_ROOT}/helicorder:/out
 
   # Static files only: the helicorder images and page, on the LAN.

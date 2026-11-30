@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Vlad Patoka (VE3VPT) <https://www.patoka.ca>
-"""Helicorder images from the gateway's SDS archive.
+"""Helicorder images from the gateway's SDS archive, and a mains frequency chart.
 
 Every HELI_INTERVAL_S the last HELI_HOURS of each channel are read from the
 SDS tree ringserver writes, high-passed at HELI_HIGHPASS_HZ and drawn one
@@ -9,14 +9,21 @@ ticks along the top, gaps left blank, and the day's largest value with its
 time in the footer. Amplitudes are counts. One PNG per channel and an
 index.html go to OUT_DIR, each written to a temporary name and renamed.
 
+With MAINS_DIR set (the bridge's per-second mains CSVs), the same pass also
+draws the last HELI_HOURS of mains frequency: deviation from 60 Hz in mHz
+(1 s values and their 60 s mean) over the time error, as mains.png.
+
 Reads the archive only; no network.
 """
 
+import csv
+import gzip
 import html
 import os
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import matplotlib
@@ -54,6 +61,7 @@ def config():
         "tz": env("HELI_TZ", "UTC"),
         "highpass": float(env("HELI_HIGHPASS_HZ", "0.5")),
         "title": env("HELI_TITLE", ""),
+        "mains_dir": env("MAINS_DIR", ""),
     }
 
 
@@ -183,6 +191,127 @@ def render(cfg, chan, end, client=None):
             "segments": len(traces), "scale_amp": scale_amp}
 
 
+MAINS_HEIGHT_PX = 640
+MAINS_GAP_S = 5            # a longer step between rows breaks the line
+MAINS_MEAN_S = 60
+
+
+def load_mains(path, start, end):
+    """(t, freq_hz, te_ms) arrays from the bridge's daily CSVs (plain or
+    gzipped, a gzipped day may hold several members) for [start, end)."""
+    t, f, te = [], [], []
+    d = UTCDateTime(start.year, start.month, start.day)
+    while d < end:
+        day = d.strftime("%Y-%m-%d")
+        for name, opener in ((f"{day}.csv.gz", gzip.open), (f"{day}.csv", open)):
+            full = os.path.join(path, name)
+            if not os.path.exists(full):
+                continue
+            with opener(full, "rt", encoding="utf-8", newline="") as fh:
+                for row in csv.DictReader(fh):
+                    # A day that came back after a clock step is another
+                    # gzip member with its own header line: skip those.
+                    try:
+                        ts = datetime.strptime(row["utc"], "%Y-%m-%dT%H:%M:%SZ").replace(
+                            tzinfo=timezone.utc).timestamp()
+                        fr = float(row["freq_hz"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if start.timestamp <= ts < end.timestamp:
+                        t.append(ts)
+                        f.append(fr)
+                        v = row.get("time_error_ms", "")
+                        te.append(float(v) if v not in ("", None) else np.nan)
+        d += 86400
+    if not t:
+        return None
+    order = np.argsort(t)
+    return np.asarray(t)[order], np.asarray(f)[order], np.asarray(te)[order]
+
+
+def with_gaps(t, y, gap_s):
+    """Insert NaN where consecutive times are more than gap_s apart, so a
+    line plot leaves the gap blank. Returns (t, y, number of pieces)."""
+    if len(t) < 2:
+        return t, y, len(t)
+    brk = np.where(np.diff(t) > gap_s)[0]
+    if not len(brk):
+        return t, y, 1
+    t2 = np.insert(t.astype(float), brk + 1, np.nan)
+    y2 = np.insert(y.astype(float), brk + 1, np.nan)
+    return t2, y2, len(brk) + 1
+
+
+def block_mean(t, y, width_s):
+    """Means of y over consecutive width_s blocks that hold any data."""
+    k = np.floor(t / width_s)
+    keys, idx = np.unique(k, return_inverse=True)
+    sums = np.bincount(idx, weights=y)
+    cnt = np.bincount(idx)
+    return (keys + 0.5) * width_s, sums / cnt
+
+
+def render_mains(cfg, end):
+    """Draw the mains chart. Returns a summary dict, or None without data."""
+    start = end - cfg["hours"] * LINE_S
+    data = load_mains(cfg["mains_dir"], start, end)
+    if data is None:
+        return None
+    t, f, te = data
+    dev = (f - 60.0) * 1000.0
+    tz = ZoneInfo(cfg["tz"])
+
+    fig = plt.figure(figsize=(WIDTH_PX / DPI, MAINS_HEIGHT_PX / DPI), dpi=DPI, facecolor="#D4D0C8")
+    ax1 = fig.add_axes([0.085, 0.42, 0.895, 0.50], facecolor="#F0F0F0")
+    ax2 = fig.add_axes([0.085, 0.14, 0.895, 0.22], facecolor="#F0F0F0", sharex=ax1)
+    x = (t - start.timestamp) / 3600.0
+    xg, dg, pieces = with_gaps(x, dev, MAINS_GAP_S / 3600.0)
+    ax1.plot(xg, dg, color="#9AA5A0", lw=0.4)
+    tm, mm = block_mean(t, dev, MAINS_MEAN_S)
+    xm, mmg, _ = with_gaps((tm - start.timestamp) / 3600.0, mm, 1.5 * MAINS_MEAN_S / 3600.0)
+    ax1.plot(xm, mmg, color=LOCAL_COLOR, lw=1.1)
+    ax1.axhline(0, color="black", lw=0.7)
+    lo, hi = np.percentile(dev, [0.2, 99.8])
+    span = max(10.0, hi - lo)
+    ax1.set_ylim(lo - 0.1 * span, hi + 0.1 * span)
+    ax1.set_ylabel("mHz from 60 Hz", fontsize=9)
+    ok = ~np.isnan(te)
+    if ok.any():
+        xt, tg, _ = with_gaps(x[ok], te[ok], MAINS_GAP_S / 3600.0)
+        ax2.plot(xt, tg, color=UTC_COLOR, lw=0.9)
+    ax2.axhline(0, color="black", lw=0.5)
+    ax2.set_ylabel("time error, ms", fontsize=9)
+    ax1.set_xlim(0, cfg["hours"])
+    first_hour = int(np.ceil(start.timestamp / LINE_S)) * LINE_S
+    ticks, labs = [], []
+    for h in range(first_hour, int(end.timestamp) + 1, 2 * LINE_S):
+        u = UTCDateTime(h)
+        ticks.append((h - start.timestamp) / 3600.0)
+        utc_l, loc_l = labels(u, cfg["tz"])
+        labs.append(f"{utc_l}\n{loc_l}")
+    ax2.set_xticks(ticks)
+    ax2.set_xticklabels(labs, fontsize=8)
+    plt.setp(ax1.get_xticklabels(), visible=False)
+    for a in (ax1, ax2):
+        a.tick_params(labelsize=8)
+        a.grid(True, color="#BFBFBF", lw=0.5, ls=(0, (3, 3)))
+    ax2.text(-0.06, -0.38, f"UTC\n{tz_abbrev(start, cfg['tz'])}", transform=ax2.transAxes, fontsize=8,
+             ha="left", va="top", color=LOCAL_COLOR)
+    fig.text(0.5, 0.955, "Mains frequency, 1 s values (grey) and 60 s mean (blue)"
+             + (f"   {cfg['title']}" if cfg["title"] else ""), ha="center", fontsize=10, color=LOCAL_COLOR,
+             fontweight="bold")
+    covered = len(t) / (cfg["hours"] * 3600.0)
+    fig.text(0.5, 0.035, f"Mean {f.mean():.4f} Hz, min {f.min():.4f}, max {f.max():.4f} (1 s values)   "
+             f"{len(t)} s, {covered:.1%} of {cfg['hours']} h   from {start.strftime('%Y-%m-%d %H:%M')} UTC",
+             ha="center", fontsize=9, color=LOCAL_COLOR)
+    path = os.path.join(cfg["out"], "mains.png")
+    atomic_save(fig, path)
+    plt.close(fig)
+    return {"id": "Mains frequency", "path": path, "height": MAINS_HEIGHT_PX, "rows": len(t),
+            "pieces": pieces, "mean": float(f.mean()), "min": float(f.min()), "max": float(f.max()),
+            "covered": covered}
+
+
 def atomic_save(fig, path):
     d = os.path.dirname(path)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-", suffix=".png")
@@ -208,7 +337,7 @@ def atomic_write(path, text):
 def write_index(cfg, results, now):
     imgs = "\n".join(
         f'<figure><img src="{html.escape(os.path.basename(r["path"]))}?t={int(now.timestamp)}" '
-        f'alt="Helicorder {html.escape(r["id"])}" width="{WIDTH_PX}" height="{HEIGHT_PX}">'
+        f'alt="{html.escape(r["id"])}" width="{WIDTH_PX}" height="{r.get("height", HEIGHT_PX)}">'
         f'<figcaption>{html.escape(r["id"])}</figcaption></figure>'
         for r in results)
     title = html.escape(f"{cfg['net']}.{cfg['sta']} helicorder" + (f", {cfg['title']}" if cfg["title"] else ""))
@@ -218,7 +347,7 @@ def write_index(cfg, results, now):
 <style>body{{font:15px system-ui,sans-serif;margin:16px;color:#1d2a26;background:#fafaf7}}
 img{{max-width:100%;height:auto;border:1px solid #ccc}}figure{{margin:0 0 20px}}figcaption{{color:#5b6b66}}</style>
 </head><body><h1>{title}</h1>
-<p>Last {cfg['hours']} h, one line per hour, high-pass {cfg['highpass']:g} Hz, counts.
+<p>Last {cfg['hours']} h. Seismic channels: one line per hour, high-pass {cfg['highpass']:g} Hz, counts. Mains: frequency from the bridge's per-second archive.
 Updated {now.strftime('%Y-%m-%d %H:%M:%S')} UTC; this page reloads every 5 minutes.</p>
 {imgs if imgs else '<p>No data in the archive for this window yet.</p>'}
 </body></html>
@@ -228,9 +357,14 @@ Updated {now.strftime('%Y-%m-%d %H:%M:%S')} UTC; this page reloads every 5 minut
 
 def run_once(cfg, end=None, log=print):
     end = end or UTCDateTime()
-    client = Client(cfg["sds"])
     results = []
-    for chan in cfg["chans"]:
+    client = None
+    if cfg["chans"]:
+        try:
+            client = Client(cfg["sds"])
+        except OSError as e:
+            log(f"SDS archive: {e}")
+    for chan in cfg["chans"] if client else []:
         t0 = time.monotonic()
         try:
             r = render(cfg, chan, end, client)
@@ -243,6 +377,21 @@ def run_once(cfg, end=None, log=print):
         log(f"{r['id']}: {time.monotonic() - t0:.1f} s, {r['segments']} segment(s), "
             f"max {r['peak']:.0f} counts at {r['peak_t'].strftime('%H:%M:%S')} UTC")
         results.append(r)
+    if cfg.get("mains_dir"):
+        t0 = time.monotonic()
+        try:
+            m = render_mains(cfg, end)
+        except Exception as e:
+            log(f"mains: render failed: {e}")
+            m = None
+        else:
+            if m is None:
+                log(f"mains: no rows in the last {cfg['hours']} h")
+            else:
+                log(f"mains: {time.monotonic() - t0:.1f} s, {m['rows']} rows, {m['covered']:.1%} covered, "
+                    f"mean {m['mean']:.4f} Hz")
+        if m:
+            results.append(m)
     write_index(cfg, results, end)
     return results
 
