@@ -142,6 +142,16 @@ bool mp_track(mp_track_t *tr, int64_t a, const mp_fit_t *fit, int64_t utc_us, mp
     return true;
 }
 
+void mp_track_reanchor(mp_track_t *tr, int64_t utc_us)
+{
+    if (!tr->run || !utc_us) return;
+    tr->k_sum = 0;
+    tr->u0 = tr->u;
+    tr->utc0_us = utc_us;
+    tr->a0_us = tr->a_us;
+    tr->te_us = 0;
+}
+
 int mp_bin(double y, double window_us)
 {
     int b = (int)(y / window_us * MP_BINS);

@@ -422,6 +422,21 @@ static void window_pass(int64_t a, int64_t b, int64_t now)
     const bool tracked = ok && mp_track(&s_track, a, &fit, utc_us, &st);
     if (tracked && st.new_run) s_phase_runs++;
 
+    /* A run anchored before the time was PPS-grade (the first seconds after
+     * boot) carries its anchor's NTP error, a few ms, in the time error.
+     * Move the anchor once, when PPS quality first arrives; the frequency
+     * runs on. A run anchored under PPS keeps its anchor through a lapse. */
+    static bool s_anchor_pps;
+    if (tracked && st.new_run) {
+        s_anchor_pps = tb.quality == TB_TQ_PPS;
+    } else if (tracked && !s_anchor_pps && tb.quality == TB_TQ_PPS && utc_us > 0) {
+        mp_track_reanchor(&s_track, utc_us);
+        st.te_us = 0;
+        s_anchor_pps = true;
+        s_phase_runs++;
+        ESP_LOGI(TAG, "Time error re-anchored at PPS quality");
+    }
+
     /* This window closes the pending one's second: its frequency is known. */
     const bool closes = tracked && st.has_freq && s_pend.valid && s_pend.b == a;
     mains_rec_t rec = { 0 };

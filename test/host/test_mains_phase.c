@@ -258,6 +258,60 @@ static void test_gate(void)
     free(e);
 }
 
+/* A run anchored under NTP (edges named 4.3 ms late) when PPS arrives at
+ * second 60: without a re-anchor the time error is off by 4.3 ms from then
+ * on, with it the error is gone and the frequency runs on without a gap. */
+static void reanchor_run(int do_reanchor, int *runs, int *freqs, double *err_after)
+{
+    static mp_work_t w;
+    mp_track_t tr;
+    memset(&tr, 0, sizeof(tr));
+    double period = 1e6 / 60;
+    int ei = 0, pps_n = -1;
+    *runs = *freqs = 0;
+    *err_after = 0;
+    for (int n = 0; n < 600; n++) {
+        const int64_t a = esp_us(n), b = esp_us(n + 1);
+        int64_t win[MP_WIN_MAX];
+        int m = 0;
+        while (ei < s_nedges && s_edges[ei].t < a) ei++;
+        while (ei < s_nedges && s_edges[ei].t < b) { if (m < MP_WIN_MAX) win[m++] = s_edges[ei].t; ei++; }
+        mp_fit_t f;
+        if (!mp_fit(win, m, a, period, &w, &f)) continue;
+        period = f.period_us;
+        const int pps = n >= 60;
+        const int64_t utc = (UTC0 + n) * 1000000LL + (pps ? 0 : 4300);
+        mp_step_t st;
+        assert(mp_track(&tr, a, &f, utc, &st));
+        if (st.new_run) (*runs)++;
+        if (st.has_freq) (*freqs)++;
+        if (pps && pps_n < 0) {
+            pps_n = n;
+            if (do_reanchor) { mp_track_reanchor(&tr, utc); st.te_us = 0; }
+        }
+        if (pps_n < 0) continue;
+        const int anchor = do_reanchor ? pps_n : 0;
+        const double te_true = ((phase(n) - phase((double)anchor)) / 60.0 - (n - anchor)) * 1e6;
+        const double e = fabs(st.te_us - te_true);
+        if (e > *err_after) *err_after = e;
+    }
+}
+
+static void test_reanchor(void)
+{
+    s_distort = 0;
+    make_edges(0, 0);
+    int r0, f0, r1, f1;
+    double e0, e1;
+    reanchor_run(0, &r0, &f0, &e0);
+    reanchor_run(1, &r1, &f1, &e1);
+    printf("reanchor: after PPS arrives, time error off by %.1f us without it, %.1f us with it; runs %d, freqs %d of 599\n",
+           e0, e1, r1, f1);
+    assert(e0 > 4000);                    /* the NTP anchor's 4.3 ms stays in without it */
+    assert(e1 < 30);                      /* and is gone with it */
+    assert(r1 == 1 && f1 == 599);         /* one run, no frequency gap at the re-anchor */
+}
+
 int main(void)
 {
     result_t r;
@@ -309,6 +363,9 @@ int main(void)
 
     /* 6. Acceptance window against the lockout. */
     test_gate();
+
+    /* 7. Re-anchor when the time becomes PPS-grade. */
+    test_reanchor();
 
     printf("mains_phase: all tests passed\n");
     free(s_edges);

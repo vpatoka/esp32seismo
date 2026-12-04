@@ -98,6 +98,14 @@ typedef struct {
 bool mp_track(mp_track_t *tr, int64_t a, const mp_fit_t *fit, int64_t utc_us, mp_step_t *out);
 
 /**
+ * @brief Move the time error's anchor to the last fitted window, whose UTC
+ * is utc_us; the time error restarts at 0 there. Cycle tracking and the
+ * frequency carry on. For a run anchored before the time was PPS-grade: its
+ * anchor's UTC is off by the NTP error, a few ms, for the whole run.
+ */
+void mp_track_reanchor(mp_track_t *tr, int64_t utc_us);
+
+/**
  * @brief Residuals of a window's kept points against a line of the true mean
  * period (window_us / cycles), binned by position in the window. A linear
  * timestamp distortion vanishes into a window's own fit; against this line
