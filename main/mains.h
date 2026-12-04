@@ -26,8 +26,11 @@
  * Counting build (-D VSEISMO_MAINS_PCNT_DIAG=ON): mains_pcnt_diag.c replaces
  * mains.c. GPIO3 feeds two free-running PCNT units, raw and through a
  * MAINS_DIAG_FILTER_NS glitch filter, with no GPIO interrupt. The filtered
- * unit raises one step interrupt per edge; an edge less than
- * MAINS_DIAG_LOCKOUT_US after the last accepted one counts as a glitch.
+ * unit raises one step interrupt per edge. Once a period is known, an
+ * acceptance window keeps one edge per crossing, the one closest to the
+ * predicted time (mains_phase.h); before that, and when it lets go, an edge
+ * less than MAINS_DIAG_LOCKOUT_US after the last accepted one counts as a
+ * glitch.
  * The accepted 1 Hz reference edge snapshots the counts
  * (mains_diag_ref_edge); the accepted count over MAINS_DIAG_AVG_GATES
  * consecutive reference seconds is a cross-check (1/60 Hz steps), and the
@@ -97,6 +100,10 @@ typedef struct {
     float    diag_resid_us[MP_BINS]; /* mean edge residual against the true period, by position in the second */
     uint16_t diag_drop[MP_BINS];   /* edges the fit dropped as outliers, by position, over the block */
     uint32_t diag_phase_runs;      /* phase runs started since boot (each restarts the time error) */
+    bool     diag_win_on;          /* the acceptance window is locked and deciding */
+    uint32_t diag_win_hits;        /* crossings it published since boot */
+    uint32_t diag_win_spurs;       /* edges it dropped (outside, or a candidate that lost) */
+    uint32_t diag_win_empty;       /* crossings with no edge in the window */
 #endif
 } mains_status_t;
 

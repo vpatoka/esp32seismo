@@ -160,6 +160,104 @@ static void show(const char *name, const result_t *r)
            name, r->old_bias_mhz, r->old_rms_mhz, r->new_bias_mhz, r->new_rms_mhz, r->te_max_err_us, r->new_runs, r->freqs);
 }
 
+/* ── Acceptance window: the interrupt path, emulated ───────────────────── */
+typedef struct { int64_t t, t_true; long cyc; } fedge_t;
+
+static int cmp_fedge(const void *a, const void *b)
+{
+    const fedge_t *x = a, *y = b;
+    return x->t < y->t ? -1 : x->t > y->t;
+}
+
+typedef struct { long good, missed, bad, spurs, empty, hits; } gate_res_t;
+
+#define GOOD_US 200     /* an edge this close to the true crossing is a usable timestamp */
+
+/* One filtered-edge stream through the lockout alone (use_gate 0) or the
+ * window with the lockout as its fallback (use_gate 1). */
+static void gate_run(const fedge_t *e, int n, long ncyc, int use_gate, int64_t first_anchor, gate_res_t *r)
+{
+    memset(r, 0, sizeof(*r));
+    mp_gate_t g = { .enabled = use_gate != 0, .period_q = (int64_t)llround(1e6 / 60.0 * (1 << MP_Q)) };
+    if (use_gate && first_anchor) mp_gate_anchor(&g, first_anchor);
+    int64_t last = 0;
+    char *got = calloc((size_t)ncyc + 2, 1);
+    /* used edges are looked up by time to judge them */
+    #define USE(tt) do { \
+        int lo_ = 0, hi_ = n - 1; while (lo_ < hi_) { int m_ = (lo_ + hi_) / 2; if (e[m_].t < (tt)) lo_ = m_ + 1; else hi_ = m_; } \
+        const fedge_t *u_ = &e[lo_]; \
+        if (llabs(u_->t - u_->t_true) <= GOOD_US && !got[u_->cyc]) { got[u_->cyc] = 1; r->good++; } else r->bad++; \
+        last = (tt); } while (0)
+    for (int i = 0; i < n; i++) {
+        const int64_t t = e[i].t;
+        int64_t pub;
+        const int gr = mp_gate_edge(&g, t, &pub);
+        if (pub) USE(pub);
+        if (gr == MP_GATE_HELD || gr == MP_GATE_SPUR) continue;
+        if (!last || t - last >= 14000) {                         /* lockout */
+            USE(t);
+            mp_gate_anchor(&g, t);
+        }
+    }
+    #undef USE
+    for (long c = 0; c < ncyc; c++) if (!got[c]) r->missed++;
+    r->spurs = g.spurs; r->empty = g.empty; r->hits = g.hits;
+    free(got);
+}
+
+static void test_gate(void)
+{
+    const int secs = 3600;
+    const long ncyc_max = (long)(secs * 61);
+    fedge_t *e = malloc(sizeof(fedge_t) * (size_t)ncyc_max * 6);
+    char *usable = calloc((size_t)ncyc_max, 1);
+    int n = 0;
+    long ncyc = 0;
+    double t = 0.2;
+    long k = (long)ceil(phase(t));
+    for (;;) {
+        for (int it = 0; it < 4; it++) t -= (phase(t) - k) / freq(t);
+        if (t > secs) break;
+        const int64_t tt = esp_us(t) + 16;
+        const int64_t tr = tt + (int64_t)llround(15.0 * grand());
+        if (urand() >= 0.003) { e[n++] = (fedge_t){ tr, tt, ncyc }; usable[ncyc] = 1; }   /* the real edge, or missed */
+        if (urand() < 0.3) {                                                  /* burst remnants after it */
+            int extra = 1 + (int)(urand() * 3);
+            for (int j = 0; j < extra; j++) { e[n++] = (fedge_t){ tr + 15 + (int64_t)(urand() * 60), tt, ncyc }; usable[ncyc] = 1; }
+        }
+        if (urand() < 0.2) e[n++] = (fedge_t){ tr + 12800 + (int64_t)(200 * grand()), tt, ncyc };   /* the spike */
+        if (urand() < 0.01) e[n++] = (fedge_t){ tr + 14500 + (int64_t)(urand() * 1500), tt, ncyc };  /* beats the lockout */
+        ncyc++;
+        k++;
+        t += 1.0 / freq(t);
+    }
+    qsort(e, (size_t)n, sizeof(fedge_t), cmp_fedge);
+    long absent = 0;
+    for (long c = 0; c < ncyc; c++) if (!usable[c]) absent++;
+
+    gate_res_t lo, gw, gs;
+    gate_run(e, n, ncyc, 0, 0, &lo);
+    gate_run(e, n, ncyc, 1, 0, &gw);
+    gate_run(e, n, ncyc, 1, e[0].t + 3900, &gs);   /* first anchor on a spur */
+    printf("gate: %ld crossings, %ld with no usable edge\n", ncyc, absent);
+    printf("  lockout only    : good %ld, missed %ld, bad edges used %ld\n", lo.good, lo.missed, lo.bad);
+    printf("  window+lockout  : good %ld, missed %ld, bad edges used %ld | hits %ld spurs %ld empty %ld\n",
+           gw.good, gw.missed, gw.bad, gw.hits, gw.spurs, gw.empty);
+    printf("  anchored on spur: good %ld, missed %ld, bad edges used %ld | empty %ld\n", gs.good, gs.missed, gs.bad, gs.empty);
+    /* The window misses only crossings that had no usable edge, and uses no bad ones. */
+    assert(gw.missed <= absent + 1);
+    /* Bad only where a crossing had no edge and a spur fell in its window:
+     * 0.7 to 1.5 ms off, so the fit's outlier pass drops it. */
+    assert(gw.bad <= 20);
+    assert(labs(gw.empty + gw.bad - absent) <= 3);   /* a spur that filled an empty window is a hit */
+    assert(lo.bad > 100 && lo.missed > gw.missed);
+    /* Anchored on a spur, it lets go after MP_WIN_MAX_EMPTY windows and recovers. */
+    assert(gs.missed <= absent + MP_WIN_MAX_EMPTY + 3);   /* one-time: let go after 4 windows, re-anchor */
+    assert(gs.bad <= 20);
+    free(usable);
+    free(e);
+}
+
 int main(void)
 {
     result_t r;
@@ -208,6 +306,9 @@ int main(void)
     show("15 s gap", &r);
     assert(r.new_runs == 2);
     assert(fabs(r.new_bias_mhz) < 0.02);
+
+    /* 6. Acceptance window against the lockout. */
+    test_gate();
 
     printf("mains_phase: all tests passed\n");
     free(s_edges);

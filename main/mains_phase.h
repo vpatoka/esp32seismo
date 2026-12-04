@@ -109,4 +109,97 @@ void mp_resid_bins(const double *x, const double *y, int n, double window_us, do
 /** @brief Bin of a time y (us after a) in a window of window_us. */
 int mp_bin(double y, double window_us);
 
+/* ── Acceptance window for the edge interrupt ─────────────────────────────
+ * A software phase lock: once the task has a period, each filtered edge is
+ * judged against the predicted crossing. Inside +-MP_WIN_HALF_US it is a
+ * candidate, and of the candidates in one window the one closest to the
+ * prediction wins; it is published when the window has passed (at the next
+ * edge after it), and the next prediction is that edge plus one period. An
+ * edge outside the window, or a candidate that lost, is a spur. A window
+ * that passes with no candidate is an empty crossing: the prediction still
+ * advances a period, so a missed edge can't pull the lock off phase. After
+ * MP_WIN_MAX_EMPTY empty windows in a row the window lets go and the
+ * caller's lockout takes over until the next edge it accepts, which anchors
+ * the window again (the way out when it was anchored on a spur).
+ *
+ * Closest wins, not first: a spur late in the cycle can land inside the
+ * next window, up to MP_WIN_HALF_US early, while the prediction is good to
+ * tens of us.
+ *
+ * Interrupt context, IRAM, flash cache possibly off: 64-bit adds and
+ * compares only, no division or floating point. Times in us << MP_Q. The
+ * task changes enabled and period_q with interrupts off. */
+#define MP_Q              10
+#define MP_WIN_HALF_US    1500      /* the 12.8 ms spike sits 3.9 ms before the next crossing */
+#define MP_WIN_MAX_EMPTY  3
+
+typedef struct {
+    bool     enabled;     /* task: a period is known (a phase run is going) */
+    bool     anchored;    /* a predicted crossing exists */
+    int64_t  period_q;    /* task: period, us << MP_Q */
+    int64_t  next_q;      /* predicted next crossing, us << MP_Q */
+    int64_t  cand_us;     /* best candidate in the current window, 0 = none */
+    int64_t  cand_err_q;  /* its distance from the prediction */
+    uint32_t hits, spurs, empty;
+    uint8_t  run_empty;   /* consecutive empty windows */
+} mp_gate_t;
+
+enum { MP_GATE_OFF, MP_GATE_HELD, MP_GATE_SPUR };
+
+/**
+ * @brief Judge one filtered edge.
+ * *publish_us is set (non-zero) when an earlier candidate has won its
+ * window and is to be used now, before anything else.
+ * MP_GATE_HELD: t_us is the window's candidate for now. MP_GATE_SPUR: drop
+ * it. MP_GATE_OFF: the window doesn't apply (not enabled, not anchored, or
+ * it just let go); use the lockout, and call mp_gate_anchor() if the
+ * lockout accepts t_us.
+ */
+static inline __attribute__((always_inline)) int mp_gate_edge(mp_gate_t *g, int64_t t_us, int64_t *publish_us)
+{
+    *publish_us = 0;
+    if (!g->enabled || !g->anchored) return MP_GATE_OFF;
+    const int64_t tq = t_us << MP_Q;
+    const int64_t half = (int64_t)MP_WIN_HALF_US << MP_Q;
+    while (tq > g->next_q + half) {              /* the current window has passed */
+        if (g->cand_us) {
+            *publish_us = g->cand_us;
+            g->hits++;
+            g->run_empty = 0;
+            g->next_q = (g->cand_us << MP_Q) + g->period_q;   /* re-anchor: no drift builds up */
+            g->cand_us = 0;
+            continue;
+        }
+        g->next_q += g->period_q;
+        g->empty++;
+        if (++g->run_empty > MP_WIN_MAX_EMPTY) {
+            g->anchored = false;
+            return MP_GATE_OFF;
+        }
+    }
+    if (tq < g->next_q - half) {
+        g->spurs++;
+        return MP_GATE_SPUR;
+    }
+    const int64_t err = tq > g->next_q ? tq - g->next_q : g->next_q - tq;
+    if (g->cand_us && err >= g->cand_err_q) {
+        g->spurs++;
+        return MP_GATE_SPUR;
+    }
+    if (g->cand_us) g->spurs++;                  /* the old candidate lost */
+    g->cand_us = t_us;
+    g->cand_err_q = err;
+    return MP_GATE_HELD;
+}
+
+/** @brief The lockout accepted t_us: anchor the window on it. Interrupt context. */
+static inline __attribute__((always_inline)) void mp_gate_anchor(mp_gate_t *g, int64_t t_us)
+{
+    if (!g->enabled) return;
+    g->next_q = (t_us << MP_Q) + g->period_q;
+    g->anchored = true;
+    g->run_empty = 0;
+    g->cand_us = 0;
+}
+
 #endif /* MAINS_PHASE_H */

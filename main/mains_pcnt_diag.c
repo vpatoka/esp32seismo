@@ -5,10 +5,13 @@
  *
  *  Two free-running PCNT units count rising edges: raw, and through a
  *  glitch filter that removes the us-scale chatter in hardware. The
- *  filtered unit raises one step interrupt per edge, and the ISR applies a
- *  lockout: an edge less than MAINS_DIAG_LOCKOUT_US after the last accepted
- *  one is a glitch. The gate counts accepted edges, so a comparator that
- *  switches twice at a crossing, or a spike in a half-cycle, adds nothing.
+ *  filtered unit raises one step interrupt per edge. Once the task has a
+ *  period, the ISR keeps the edge closest to the predicted crossing within
+ *  +-1.5 ms and drops the rest (acceptance window, mains_phase.h); before
+ *  that, and after the window lets go, a lockout: an edge less than
+ *  MAINS_DIAG_LOCKOUT_US after the last accepted one is a glitch. The gate
+ *  counts accepted edges, so a comparator that switches twice at a
+ *  crossing, or a spike in a half-cycle, adds nothing.
  *  The accepted edges' times give the mains phase at each reference edge,
  *  and from it the frequency and the time error (mains_phase.c).
  *  A storm guard stops the filtered unit if its rate runs away. No GPIO
@@ -77,6 +80,10 @@ static volatile uint32_t s_accepted;
 static volatile uint32_t s_rejected;
 static int64_t s_accept_t;
 
+/* Acceptance window (mains_phase.h). The ISR owns it; the task sets enabled
+ * and period_q with interrupts off. Internal RAM: used with the cache off. */
+static mp_gate_t s_gate;
+
 /* Accepted edge times for the frequency fit. The ISR writes the slot, then
  * advances the head; the task reads behind it. 256 edges is 4 s at 60 Hz,
  * four times the task's period. Internal RAM: written with the cache off. */
@@ -115,8 +122,20 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 /* Published once, after both handles are set up, on the single-core C5. */
 static volatile bool s_ready;
 
+/* An edge that counts: one per mains cycle. */
+static inline void IRAM_ATTR accept_edge(int64_t t)
+{
+    s_accept_t = t;
+    s_accepted++;
+    s_edge_ring[s_edge_head & (EDGE_RING - 1)] = t;
+    s_edge_head = s_edge_head + 1;
+}
+
 /* One filtered edge. Two edges inside one interrupt latency arrive as one
- * call; the second would be inside the lockout anyway. */
+ * call; the second would be inside the lockout anyway. Once the task has a
+ * period, the acceptance window decides (the candidate closest to the
+ * predicted crossing, published a cycle later); before that, and after it
+ * lets go, the lockout. */
 static bool IRAM_ATTR on_filtered_edge(pcnt_unit_handle_t unit, const pcnt_watch_event_data_t *e, void *ctx)
 {
     (void)e;
@@ -131,16 +150,22 @@ static bool IRAM_ATTR on_filtered_edge(pcnt_unit_handle_t unit, const pcnt_watch
         s_storm_off = true;
         return false;
     }
+    int64_t pub;
+    const int gate = mp_gate_edge(&s_gate, t, &pub);
+    if (pub) accept_edge(pub);
+    if (gate == MP_GATE_HELD) return false;
+    if (gate == MP_GATE_SPUR) {
+        s_rejected++;
+        return false;
+    }
     /* Not retriggerable: a rejected edge doesn't extend the lockout, so a
      * glitch can't push the next real crossing out of the count. */
     if (s_accept_t && t - s_accept_t < MAINS_DIAG_LOCKOUT_US) {
         s_rejected++;
         return false;
     }
-    s_accept_t = t;
-    s_accepted++;
-    s_edge_ring[s_edge_head & (EDGE_RING - 1)] = t;
-    s_edge_head = s_edge_head + 1;
+    accept_edge(t);
+    mp_gate_anchor(&s_gate, t);
     return false;
 }
 
@@ -460,6 +485,17 @@ static void window_pass(int64_t a, int64_t b, int64_t now)
         s_rec_seq++;
     }
     portEXIT_CRITICAL(&s_mux);
+
+    /* Feed the acceptance window: the period of a run in progress, or off
+     * when the run has gone (more than MP_BRIDGE_S windows without a fit). */
+    static int s_no_fit;
+    s_no_fit = ok ? 0 : s_no_fit + 1;
+    const bool on = s_track.run && s_no_fit <= MP_BRIDGE_S;
+    portENTER_CRITICAL(&s_mux);
+    if (ok) s_gate.period_q = llround(fit.period_us * (double)(1 << MP_Q));
+    if (!on) s_gate.anchored = false;
+    s_gate.enabled = on && s_gate.period_q > 0;
+    portEXIT_CRITICAL(&s_mux);
 }
 
 /* Every reference second not yet fitted. */
@@ -523,11 +559,14 @@ static void mains_clock_task(void *arg)
 
 esp_err_t mains_init(void)
 {
-    /* Pad hysteresis stays at the eFuse default (off). Tried 2026-11-29 with
-     * the pull-up off: raw edges fell from about 9000/s to about 73/s, but the
-     * few transitions left at a crossing were spaced wider than the glitch
-     * filter and counted, 60.1 Hz and more. Without it the chatter is a dense
-     * burst the filter turns into one edge; the lockout handles the rest. */
+    /* Pad hysteresis stays at the eFuse default (off). On (2026-12-04, with
+     * 220k feedback on the comparator and its threshold centred) the raw
+     * count fell to exactly 60/s, but the edge timing got six times noisier
+     * (fit residual 15 -> 95 us rms, ADEV at 1 s 1.7e-5 -> 4.9e-5): the pad
+     * switched at a varying point inside the comparator's burst. Off, the
+     * 12.5 us filter passes one edge of each burst consistently, and the
+     * acceptance window picks the right one. Tried 2026-11-29 too, with the
+     * comparator switching twice at some crossings: over-counted. */
     const gpio_config_t io = {
         .pin_bit_mask = 1ULL << MAINS_ZC_GPIO,
         .mode = GPIO_MODE_INPUT,
@@ -558,7 +597,7 @@ esp_err_t mains_init(void)
     portENTER_CRITICAL(&s_mux);
     s_ready = true;
     portEXIT_CRITICAL(&s_mux);
-    ESP_LOGI(TAG, "GPIO%d PCNT: raw and %d ns filter, %d us lockout, gated by 1 Hz reference",
+    ESP_LOGI(TAG, "GPIO%d PCNT: raw and %d ns filter, %d us lockout and acceptance window, gated by 1 Hz reference",
              MAINS_ZC_GPIO, MAINS_DIAG_FILTER_NS, MAINS_DIAG_LOCKOUT_US);
     return ESP_OK;
 }
@@ -627,6 +666,7 @@ void mains_get_status(mains_status_t *out)
     const typeof(s_fit1) fit = s_fit1;
     const typeof(s_phase) ph = s_phase;
     const typeof(s_diag) dg = s_diag;
+    const mp_gate_t gt = s_gate;
     double sum = 0, lo = INFINITY, hi = -INFINITY;
     int valid = 0;
     for (int i = 0; i < s_hist.used; i++) {
@@ -660,6 +700,10 @@ void mains_get_status(mains_status_t *out)
     out->diag_bias_mhz = dg.valid ? dg.bias_mhz : NAN;
     out->diag_slope_hz = dg.valid ? dg.slope_hz : NAN;
     out->diag_phase_runs = dg.runs;
+    out->diag_win_on = gt.enabled && gt.anchored;
+    out->diag_win_hits = gt.hits;
+    out->diag_win_spurs = gt.spurs;
+    out->diag_win_empty = gt.empty;
     if (fit.t && now - fit.t < FIT_FRESH_US) {
         if (fit.valid) {
             out->freq_hz = fit.hz;

@@ -929,12 +929,13 @@ static esp_err_t api_status_handler(httpd_req_t *req)
         "\"accepted_pulses\":%s,\"filter_ns\":%d,\"lockout_us\":%d,\"counter_modulus\":%d,"
         "\"avg_gates\":%lu,\"avg_target\":%d,\"count_freq_hz\":%s,\"fit_points\":%u,\"fit_rms_us\":%s,"
         "\"count_te_ms\":%s,\"slope_hz\":%s,\"fit_bias_mhz\":%s,\"phase_runs\":%lu,"
-        "\"resid_us\":%s,\"resid_drop\":%s}",
+        "\"resid_us\":%s,\"resid_drop\":%s,\"win_on\":%s,\"win_hits\":%lu,\"win_spurs\":%lu,\"win_empty\":%lu}",
         ms.diag_gate_valid ? "true" : "false", gate_us, raw, filtered, accepted,
         MAINS_DIAG_FILTER_NS, MAINS_DIAG_LOCKOUT_US, MAINS_DIAG_COUNTER_MODULUS,
         (unsigned long)ms.diag_avg_gates, MAINS_DIAG_AVG_GATES, count_hz,
         (unsigned)ms.diag_fit_points, fit_rms, count_te, slope_hz, bias,
-        (unsigned long)ms.diag_phase_runs, resid, drop);
+        (unsigned long)ms.diag_phase_runs, resid, drop, ms.diag_win_on ? "true" : "false",
+        (unsigned long)ms.diag_win_hits, (unsigned long)ms.diag_win_spurs, (unsigned long)ms.diag_win_empty);
     if (pn < 0 || pn >= (int)sizeof(pcnt)) return send_json_err(req, "PCNT status overflow");
     pcnt_json = pcnt;
     /* The counting build doesn't measure cycles, missed or dips: null, so the
