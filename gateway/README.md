@@ -182,7 +182,7 @@ utc,freq_hz,fit_points,fit_rms_us,edges,time_error_ms,corrected,time_quality
 ```
 
 - One row per reference second, labelled with the UTC second its window starts; a second the station couldn't fit, or a stretch the bridge missed, is simply absent. `vseismo_mains_gap_records_total` counts seconds that left the station's 34-minute ring before the bridge read them.
-- `freq_hz` to 1 µHz (one value is good to about 0.3 mHz), `time_error_ms` empty before the station's mains clock is anchored, `corrected` 1 when the period was converted to reference seconds, `time_quality` the timestamp source (`pps`, `ntp`, `rtc`).
+- `freq_hz` to 1 µHz (one value is good to about 0.3 mHz), `time_error_ms` to 1 µs, empty before the station's mains clock is anchored, `corrected` 1 when the frequency is in reference seconds, `time_quality` the timestamp source (`pps`, `ntp`, `rtc`). Firmware with the phase method (the station's flag bit 1) gives a time error that no longer moves in whole cycles or loses them; older rows count whole cycles and drift low by any crossing the counter missed.
 - A day's file is gzipped once rows for a later day arrive. About 1 MB a day gzipped; `MAINS_KEEP_DAYS=0` (the default) keeps everything.
 - Firmware without `/api/mains`, or with `mains=0`, is simply skipped.
 

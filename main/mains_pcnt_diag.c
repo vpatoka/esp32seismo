@@ -9,6 +9,8 @@
  *  lockout: an edge less than MAINS_DIAG_LOCKOUT_US after the last accepted
  *  one is a glitch. The gate counts accepted edges, so a comparator that
  *  switches twice at a crossing, or a spike in a half-cycle, adds nothing.
+ *  The accepted edges' times give the mains phase at each reference edge,
+ *  and from it the frequency and the time error (mains_phase.c).
  *  A storm guard stops the filtered unit if its rate runs away. No GPIO
  *  interrupt, no counter resets at the gate. A low-priority task anchors
  *  the cycle clock to UTC and services the storm guard; UTC lookups and
@@ -19,6 +21,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "driver/gpio.h"
 #include "driver/pulse_cnt.h"
@@ -30,6 +33,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "io_map.h"
+#include "mains_phase.h"
 #include "sdkconfig.h"
 #include "timebase.h"
 
@@ -233,26 +237,21 @@ static void storm_service(int64_t now)
 
 /* ── Edge-timing frequency, one value per reference second ───────────────
  * The reference ISR keeps the times of its accepted edges. For each pair of
- * consecutive reference edges the task fits the accepted mains edges
- * between them: numbered by cycle with the current period estimate, then
- * time against cycle number by least squares. Two passes drop outliers: an
- * edge more than FIT_COARSE_US off the estimate (a glitch counted in place
- * of the real edge, a few ms early), then more than FIT_OUTLIER_US off the
- * first fit (interrupt latency spikes). The slope is the period on the ESP
- * timer; the timebase's esp_ppm turns it into reference seconds, the same
- * seconds the count uses. Per-edge jitter of 10 us gives about 0.3 mHz over
- * 60 edges. Each window becomes one record, labelled with the UTC second it
- * starts at, so the history has exactly one value per second. */
-#define FIT_MIN_POINTS  40          /* of about 60 a second */
-#define FIT_MIN_SPAN    40          /* cycles between first and last point */
-#define FIT_COARSE_US   2000.0
-#define FIT_OUTLIER_US  300.0
-#define FIT_FRESH_US    2500000     /* a 1 s value older than this is stale */
-#define FIT_MIN_HZ      45.0
-#define FIT_MAX_HZ      75.0
+ * consecutive reference edges the task fits the accepted mains edges between
+ * them (mp_fit: numbered by cycle, least squares, two outlier passes). The
+ * fit's job is the phase: where the first crossing falls after the reference
+ * edge. mp_track turns consecutive phases into cycles per reference second
+ * and a time error to about a microsecond (mains_phase.h). Until 2026-12 the
+ * frequency was the fit's slope; a timestamp distortion locked to the
+ * reference second biased that by +32 ppm. The slope is still computed, as
+ * slope_hz, with the bias against the phase frequency as fit_bias_mhz.
+ * A window's record waits for the next window, which closes its second, so
+ * the history keeps exactly one value per second. */
+#define FIT_FRESH_US    3500000     /* a 1 s value older than this is stale (it closes one window late) */
 #define HIST_MIN_VALID  10          /* 1 s values needed for the 60 s figures */
-#define WIN_MAX         128         /* edges in one window; 60 normal, the storm guard caps it */
+#define WIN_MAX         MP_WIN_MAX  /* edges in one window; 60 normal, the storm guard caps it */
 #define REF_RING        8           /* reference edges the task may lag behind */
+#define DIAG_BLOCK      60          /* windows per published diagnostic block */
 
 static volatile int64_t s_ref_ring[REF_RING];    /* written by the reference ISR */
 static volatile uint32_t s_ref_head;
@@ -260,7 +259,27 @@ static uint32_t s_ref_tail;                      /* task only */
 static uint32_t s_edge_tail;                     /* task only */
 static double s_period_us = 1e6 / MAINS_NOMINAL_HZ;
 static int64_t s_win[WIN_MAX];                   /* task only */
-static double s_fx[WIN_MAX], s_fy[WIN_MAX], s_tmp[WIN_MAX];
+static mp_work_t s_work;                         /* task only */
+static mp_track_t s_track;                       /* task only */
+static uint32_t s_phase_runs;                    /* task only, published in s_diag */
+
+/* The last fitted window, waiting for the next one to close its second. Task only. */
+static struct {
+    bool valid;
+    int64_t a, b;
+    mains_rec_t rec;                             /* all but seq and f_uhz */
+    double slope_hz;
+    int n;
+    double x[WIN_MAX], y[WIN_MAX];               /* kept points, for the residual bins */
+} s_pend;
+
+/* Diagnostic block being filled. Task only. */
+static struct {
+    double sum[MP_BINS];
+    uint32_t cnt[MP_BINS], drop[MP_BINS];
+    double bias_sum;
+    uint32_t bias_n, windows;
+} s_blk;
 
 /* Record ring, written by the task, read by the HTTP handler. Guarded by s_mux. */
 static mains_rec_t *s_recs;
@@ -278,78 +297,23 @@ static struct {
     double v[MAINS_HIST_S];                      /* NAN for a second without a fit */
     uint8_t next, used;
 } s_hist;
+static struct {
+    bool valid;
+    double te_us;                                /* mains minus UTC at a_us */
+    int64_t a_us, utc_us, anchor_us;
+} s_phase;
+static struct {
+    bool valid;                                  /* a full block has been published */
+    float resid_us[MP_BINS];
+    uint16_t drop[MP_BINS];
+    double bias_mhz, slope_hz;
+    uint32_t runs;
+} s_diag;
 
-static bool ls_fit(const double *x, const double *y, int n, double *a, double *b)
-{
-    double mx = 0, my = 0;
-    for (int i = 0; i < n; i++) { mx += x[i]; my += y[i]; }
-    mx /= n; my /= n;
-    double sxx = 0, sxy = 0;
-    for (int i = 0; i < n; i++) {
-        const double dx = x[i] - mx;
-        sxx += dx * dx;
-        sxy += dx * (y[i] - my);
-    }
-    if (sxx <= 0) return false;
-    *b = sxy / sxx;
-    *a = my - *b * mx;
-    return true;
-}
-
-/* Keep points within lim of y = a + b x; returns the new count. */
-static int keep_near(double *x, double *y, int n, double a, double b, double lim)
-{
-    int k = 0;
-    for (int i = 0; i < n; i++) {
-        if (fabs(y[i] - (a + b * x[i])) <= lim) { x[k] = x[i]; y[k] = y[i]; k++; }
-    }
-    return k;
-}
-
-static void sort_small(double *v, int n)
-{
-    for (int i = 1; i < n; i++) {
-        const double key = v[i];
-        int j = i - 1;
-        while (j >= 0 && v[j] > key) { v[j + 1] = v[j]; j--; }
-        v[j + 1] = key;
-    }
-}
-
-/* Fit n edge times. False without a usable fit. */
-static bool fit_times(const int64_t *t, int n, double *period, uint16_t *points, float *rms)
-{
-    if (n < FIT_MIN_POINTS) return false;
-    const int64_t t0 = t[0];
-    for (int i = 0; i < n; i++) {
-        const double y = (double)(t[i] - t0);
-        s_fx[i] = (double)llround(y / s_period_us);
-        s_fy[i] = y;
-        s_tmp[i] = y - s_fx[i] * s_period_us;
-    }
-    /* Coarse line: the estimated period through the median offset, so a
-     * few glitch edges can't pull it. */
-    sort_small(s_tmp, n);
-    n = keep_near(s_fx, s_fy, n, s_tmp[n / 2], s_period_us, FIT_COARSE_US);
-    double a, b;
-    if (n < FIT_MIN_POINTS || !ls_fit(s_fx, s_fy, n, &a, &b)) return false;
-    n = keep_near(s_fx, s_fy, n, a, b, FIT_OUTLIER_US);
-    if (n < FIT_MIN_POINTS || !ls_fit(s_fx, s_fy, n, &a, &b)) return false;
-    if (s_fx[n - 1] - s_fx[0] < FIT_MIN_SPAN) return false;
-    double ss = 0;
-    for (int i = 0; i < n; i++) {
-        const double r = s_fy[i] - (a + b * s_fx[i]);
-        ss += r * r;
-    }
-    *period = b;
-    *points = (uint16_t)n;
-    *rms = (float)sqrt(ss / n);
-    return true;
-}
-
-/* Mains clock minus station UTC at the latest reference edge, as the status
- * reports it. False before an anchor. */
-static bool time_error_now(int32_t *te_us)
+/* Mains clock minus station UTC from the whole-cycle count, at the latest
+ * reference edge: the cross-check for the phase time error. False before an
+ * anchor. Caller holds nothing; reads under s_mux. */
+static bool count_te_now(double *te_ms)
 {
     portENTER_CRITICAL(&s_mux);
     const struct clock_anchor anchor = s_anchor;
@@ -361,9 +325,7 @@ static bool time_error_now(int32_t *te_us)
     const int64_t utc = timebase_esp_to_utc_us(last_ref);
     if (!utc) return false;
     const int64_t grid = anchor.utc_us + (int64_t)((cycles - anchor.cycles) * 1000000 / MAINS_NOMINAL_HZ);
-    const int64_t d = grid - utc;
-    if (d <= INT32_MIN || d > INT32_MAX) return false;
-    *te_us = (int32_t)d;
+    *te_ms = (double)(grid - utc) / 1000.0;
     return true;
 }
 
@@ -382,57 +344,117 @@ static int take_window(int64_t a, int64_t b)
     return n;
 }
 
+/* One finished diagnostic block into s_diag. Task only. */
+static void diag_publish(double slope_hz)
+{
+    float resid[MP_BINS];
+    uint16_t drop[MP_BINS];
+    for (int i = 0; i < MP_BINS; i++) {
+        resid[i] = s_blk.cnt[i] ? (float)(s_blk.sum[i] / s_blk.cnt[i]) : NAN;
+        drop[i] = (uint16_t)(s_blk.drop[i] > 65535 ? 65535 : s_blk.drop[i]);
+    }
+    const double bias = s_blk.bias_n ? s_blk.bias_sum / s_blk.bias_n : NAN;
+    portENTER_CRITICAL(&s_mux);
+    s_diag.valid = s_blk.bias_n > 0;
+    for (int i = 0; i < MP_BINS; i++) { s_diag.resid_us[i] = resid[i]; s_diag.drop[i] = drop[i]; }
+    s_diag.bias_mhz = bias;
+    s_diag.slope_hz = slope_hz;
+    s_diag.runs = s_phase_runs;
+    portEXIT_CRITICAL(&s_mux);
+    s_blk = (typeof(s_blk)){ 0 };
+}
+
 static void window_pass(int64_t a, int64_t b, int64_t now)
 {
     const int n = take_window(a, b);
-    if (b - a < GATE_MIN_US || b - a > GATE_MAX_US) return;   /* a missed or false reference edge */
+    if (b - a < GATE_MIN_US || b - a > GATE_MAX_US) {        /* a missed or false reference edge */
+        s_pend.valid = false;
+        return;
+    }
+    const double win_us = (double)(b - a);
 
-    double period = 0;
-    uint16_t points = 0;
-    float rms = 0;
-    bool ok = fit_times(s_win, n, &period, &points, &rms);
-    double hz = ok ? 1e6 / period : NAN;
-    bool corrected = false;
+    mp_fit_t fit;
+    const bool ok = mp_fit(s_win, n, a, s_period_us, &s_work, &fit);
+    s_period_us = ok ? fit.period_us : 1e6 / MAINS_NOMINAL_HZ;
     tb_status_t tb;
     timebase_get_status(&tb);
+    double slope_hz = NAN;
     if (ok) {
-        /* A fast ESP timer (esp_ppm > 0) reads periods long. */
-        if (tb.rate_valid) {
-            hz *= 1.0 + tb.esp_ppm * 1e-6;
-            corrected = true;
-        }
-        ok = hz >= FIT_MIN_HZ && hz <= FIT_MAX_HZ;
+        /* The old estimate, kept for the bias meter. A fast ESP timer
+         * (esp_ppm > 0) reads periods long. */
+        slope_hz = 1e6 / fit.period_us;
+        if (tb.rate_valid) slope_hz *= 1.0 + tb.esp_ppm * 1e-6;
     }
-    s_period_us = ok ? period : 1e6 / MAINS_NOMINAL_HZ;
 
-    /* The record: only for a good fit with a UTC name for the second. The
-     * window starts at the reference edge, which is the second boundary to
-     * within the reference's offset (ms with the DS3231, us with GPS). */
-    const int64_t utc_us = ok ? timebase_esp_to_utc_us(a) : 0;
+    /* The window starts at the reference edge, which is the second boundary
+     * to within the reference's offset (ms with the DS3231, us with GPS). */
+    int64_t utc_us = ok ? timebase_esp_to_utc_us(a) : 0;
+    /* Under PPS the reference edge is a UTC second: take it whole. The
+     * conversion goes through the steered system offset, whose tens of us
+     * of steering noise would otherwise land in the time error. */
+    if (utc_us > 0 && tb.quality == TB_TQ_PPS) utc_us = (utc_us + 500000) / 1000000 * 1000000;
+    mp_step_t st = { 0 };
+    const bool tracked = ok && mp_track(&s_track, a, &fit, utc_us, &st);
+    if (tracked && st.new_run) s_phase_runs++;
+
+    /* This window closes the pending one's second: its frequency is known. */
+    const bool closes = tracked && st.has_freq && s_pend.valid && s_pend.b == a;
     mains_rec_t rec = { 0 };
-    if (utc_us > 0) {
-        int32_t te = MAINS_REC_NO_TE;
-        if (!time_error_now(&te)) te = MAINS_REC_NO_TE;
-        rec.utc_s = (uint32_t)((utc_us + 500000) / 1000000);
-        rec.f_uhz = (int32_t)llround((hz - MAINS_NOMINAL_HZ) * 1e6);
-        rec.te_us = te;
-        rec.rms_10ns = (uint16_t)fminf(65535.0f, rms * 100.0f);
-        rec.points = (uint8_t)(points > 255 ? 255 : points);
-        rec.edges = (uint8_t)(n > 255 ? 255 : n);
-        rec.flags = (uint8_t)((corrected ? MAINS_REC_CORRECTED : 0) | (((unsigned)tb.quality & 3u) << MAINS_REC_TQ_SHIFT));
+    if (closes) {
+        rec = s_pend.rec;
+        rec.f_uhz = (int32_t)llround((st.freq_hz - MAINS_NOMINAL_HZ) * 1e6);
+        mp_resid_bins(s_pend.x, s_pend.y, s_pend.n, (double)(s_pend.b - s_pend.a), st.freq_hz,
+                      s_blk.sum, s_blk.cnt);
+        if (!isnan(s_pend.slope_hz)) {
+            s_blk.bias_sum += (s_pend.slope_hz - st.freq_hz) * 1e3;
+            s_blk.bias_n++;
+        }
+    }
+    if (ok) {                                    /* outliers dropped by the fit, by position */
+        uint16_t all[MP_BINS] = { 0 };
+        for (int i = 0; i < n; i++) all[mp_bin((double)(s_win[i] - a), win_us)]++;
+        for (int i = 0; i < fit.points; i++) all[mp_bin(s_work.y[i], win_us)]--;
+        for (int i = 0; i < MP_BINS; i++) s_blk.drop[i] += all[i];
+    }
+    if (++s_blk.windows >= DIAG_BLOCK) diag_publish(slope_hz);
+
+    /* This window becomes the pending one. */
+    s_pend.valid = tracked && utc_us > 0;
+    if (s_pend.valid) {
+        s_pend.a = a;
+        s_pend.b = b;
+        s_pend.slope_hz = slope_hz;
+        s_pend.n = fit.points;
+        memcpy(s_pend.x, s_work.x, sizeof(double) * fit.points);
+        memcpy(s_pend.y, s_work.y, sizeof(double) * fit.points);
+        s_pend.rec = (mains_rec_t){
+            .utc_s = (uint32_t)((utc_us + 500000) / 1000000),
+            .te_us = isnan(st.te_us) || fabs(st.te_us) > (double)INT32_MAX ? MAINS_REC_NO_TE
+                                                                           : (int32_t)llround(st.te_us),
+            .rms_10ns = (uint16_t)fminf(65535.0f, fit.rms_us * 100.0f),
+            .points = (uint8_t)(fit.points > 255 ? 255 : fit.points),
+            .edges = (uint8_t)(n > 255 ? 255 : n),
+            /* Phase frequency: cycles per reference second by construction. */
+            .flags = (uint8_t)(MAINS_REC_CORRECTED | MAINS_REC_PHASE |
+                               (((unsigned)tb.quality & 3u) << MAINS_REC_TQ_SHIFT)),
+        };
     }
 
     portENTER_CRITICAL(&s_mux);
-    s_fit1.valid = ok;
-    s_fit1.corrected = corrected;
-    s_fit1.hz = ok ? hz : NAN;
+    s_fit1.valid = closes;
+    s_fit1.corrected = closes;
+    s_fit1.hz = closes ? st.freq_hz : NAN;
     s_fit1.t = now;
-    s_fit1.points = points;
-    s_fit1.rms_us = rms;
-    s_hist.v[s_hist.next] = ok ? hz : NAN;
+    s_fit1.points = ok ? fit.points : 0;
+    s_fit1.rms_us = ok ? fit.rms_us : 0;
+    s_hist.v[s_hist.next] = closes ? st.freq_hz : NAN;
     s_hist.next = (uint8_t)((s_hist.next + 1) % MAINS_HIST_S);
     if (s_hist.used < MAINS_HIST_S) s_hist.used++;
-    if (utc_us > 0 && s_recs) {
+    if (tracked && !isnan(st.te_us)) {
+        s_phase = (typeof(s_phase)){ .valid = true, .te_us = st.te_us, .a_us = a, .utc_us = utc_us,
+                                     .anchor_us = s_track.a0_us };
+    }
+    if (closes && s_recs) {
         rec.seq = s_rec_seq;
         s_recs[s_rec_seq % s_rec_n] = rec;
         s_rec_seq++;
@@ -600,12 +622,11 @@ void mains_get_status(mains_status_t *out)
     const struct snapshot last = s_last;
     const uint32_t avg_gates = s_avg.used;
     const uint32_t avg_sum = s_avg.sum;
-    const uint32_t run = s_run;
-    const uint64_t cycles = s_run_cycles;
-    const struct clock_anchor anchor = s_anchor;
     const uint32_t trips = s_storm_trips;
     const bool latched = s_storm_latched;
     const typeof(s_fit1) fit = s_fit1;
+    const typeof(s_phase) ph = s_phase;
+    const typeof(s_diag) dg = s_diag;
     double sum = 0, lo = INFINITY, hi = -INFINITY;
     int valid = 0;
     for (int i = 0; i < s_hist.used; i++) {
@@ -622,6 +643,8 @@ void mains_get_status(mains_status_t *out)
     if (!ready) return;
     out->freq_hz = out->freq_avg_hz = out->freq_min_hz = out->freq_max_hz = NAN;
     out->diag_count_freq_hz = NAN;
+    out->diag_count_te_ms = NAN;
+    out->diag_slope_hz = out->diag_bias_mhz = NAN;
     out->time_error_ms = NAN;
     out->anchor_age_s = -1;
     out->glitches = s_rejected;
@@ -632,6 +655,11 @@ void mains_get_status(mains_status_t *out)
     const int64_t now = esp_timer_get_time();
     out->diag_fit_points = fit.points;
     out->diag_fit_rms_us = fit.rms_us;
+    out->diag_resid_valid = dg.valid;
+    for (int i = 0; i < MP_BINS; i++) { out->diag_resid_us[i] = dg.resid_us[i]; out->diag_drop[i] = dg.drop[i]; }
+    out->diag_bias_mhz = dg.valid ? dg.bias_mhz : NAN;
+    out->diag_slope_hz = dg.valid ? dg.slope_hz : NAN;
+    out->diag_phase_runs = dg.runs;
     if (fit.t && now - fit.t < FIT_FRESH_US) {
         if (fit.valid) {
             out->freq_hz = fit.hz;
@@ -659,15 +687,15 @@ void mains_get_status(mains_status_t *out)
         /* Gate duration is one reference second, not one ESP timer second. */
         out->diag_count_freq_hz = (double)avg_sum / MAINS_DIAG_AVG_GATES;
     }
-    if (anchor.ref_us && anchor.run == run) {
-        const uint64_t elapsed_cycles = cycles - anchor.cycles;
-        const int64_t grid_us = anchor.utc_us + (int64_t)(elapsed_cycles * 1000000 / MAINS_NOMINAL_HZ);
-        out->clock_utc_ms = grid_us / 1000;
-        out->anchor_age_s = (esp_timer_get_time() - anchor.ref_us) / 1000000;
-        const int64_t utc_us = timebase_esp_to_utc_us(last.ref_us);
-        if (utc_us) {
-            out->time_error_ms = (double)(grid_us - utc_us) / 1000.0;
-            out->time_error_valid = true;
-        }
+    /* Time error from the phase tracker, at the newest fitted reference
+     * edge; the mains clock is that edge's UTC plus it. */
+    if (ph.valid && now - ph.a_us < FIT_FRESH_US) {
+        out->time_error_ms = ph.te_us / 1000.0;
+        out->time_error_valid = true;
+        out->clock_utc_ms = (ph.utc_us + (int64_t)llround(ph.te_us)) / 1000;
+        out->anchor_age_s = (now - ph.anchor_us) / 1000000;
     }
+    /* The whole-cycle count's own time error, as the cross-check. */
+    double cte;
+    if (count_te_now(&cte)) out->diag_count_te_ms = cte;
 }

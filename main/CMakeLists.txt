@@ -2,7 +2,7 @@
 
 set(mains_src "mains.c")
 if(VSEISMO_MAINS_PCNT_DIAG)
-    set(mains_src "mains_pcnt_diag.c")
+    set(mains_src "mains_pcnt_diag.c" "mains_phase.c")
 endif()
 
 idf_component_register(

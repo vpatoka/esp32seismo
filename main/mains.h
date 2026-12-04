@@ -31,10 +31,12 @@
  * The accepted 1 Hz reference edge snapshots the counts
  * (mains_diag_ref_edge); the accepted count over MAINS_DIAG_AVG_GATES
  * consecutive reference seconds is a cross-check (1/60 Hz steps), and the
- * clock advances one second per 60 accepted pulses from a UTC anchor. The
- * frequency itself comes from the accepted edges' times: once a second a
- * least-squares fit of time against cycle number, corrected to reference
- * seconds with the timebase's esp_ppm; 60 s mean, min and max of those.
+ * clock advances one second per 60 accepted pulses from a UTC anchor (the
+ * cross-check, count_te_ms). The frequency and the time error come from the
+ * accepted edges' times: once a second a least-squares fit gives the mains
+ * phase at the reference edge, and consecutive phases give cycles per
+ * reference second and a time error to about a microsecond (mains_phase.h);
+ * 60 s mean, min and max of the 1 s values.
  * A storm guard (MAINS_STORM_*) stops the filtered unit if its rate runs
  * away. cycles, missed and dips are not measured there.
  */
@@ -45,6 +47,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
+#ifdef VSEISMO_MAINS_PCNT_DIAG
+#include "mains_phase.h"
+#endif
 
 #define MAINS_NOMINAL_HZ        60
 #define MAINS_GATE_US           12000     /* edges closer than this are glitches (0.72 period) */
@@ -60,8 +65,8 @@ typedef struct {
     bool     enabled;         /* mains_init() ran and the edge path is set up */
     bool     capture_hw;      /* MCPWM capture (true) or GPIO interrupt (false) */
     bool     present;         /* an edge within MAINS_ABSENT_US and the input is on */
-    bool     corrected;       /* freq_hz corrected by the timebase esp_ppm */
-    double   freq_hz;         /* last 1 s fit; NAN when none */
+    bool     corrected;       /* freq_hz in reference seconds (esp_ppm, or the phase method) */
+    double   freq_hz;         /* last 1 s value; NAN when none */
     double   freq_avg_hz;     /* mean of the valid 1 s values over MAINS_HIST_S; NAN when none */
     double   freq_min_hz, freq_max_hz;
     bool     time_error_valid;
@@ -85,6 +90,13 @@ typedef struct {
     uint16_t diag_fit_points;      /* edges in the last 1 s fit after outlier removal */
     float    diag_fit_rms_us;      /* fit residual rms */
     uint32_t diag_avg_gates;  /* consecutive usable gates, limited to the rolling window */
+    double   diag_count_te_ms;     /* time error from the whole-cycle count, own anchor; NAN when none */
+    double   diag_slope_hz;        /* last 1 s fit slope, corrected: the old, biased estimate */
+    double   diag_bias_mhz;        /* slope minus phase frequency, mean over the last block; NAN until one */
+    bool     diag_resid_valid;     /* a diagnostic block has been published */
+    float    diag_resid_us[MP_BINS]; /* mean edge residual against the true period, by position in the second */
+    uint16_t diag_drop[MP_BINS];   /* edges the fit dropped as outliers, by position, over the block */
+    uint32_t diag_phase_runs;      /* phase runs started since boot (each restarts the time error) */
 #endif
 } mains_status_t;
 
@@ -110,7 +122,7 @@ typedef struct {
     uint32_t seq;            /* 0 at boot, +1 per record */
     uint32_t utc_s;          /* UTC second the window starts at */
     int32_t  f_uhz;          /* frequency minus MAINS_NOMINAL_HZ, uHz */
-    int32_t  te_us;          /* time error at the window end, us; MAINS_REC_NO_TE = none */
+    int32_t  te_us;          /* time error at the window start, us; MAINS_REC_NO_TE = none */
     uint16_t rms_10ns;       /* fit residual rms, 10 ns units */
     uint8_t  points;         /* edges in the fit after outlier removal */
     uint8_t  edges;          /* accepted edges in the window */
@@ -119,7 +131,8 @@ typedef struct {
 
 #define MAINS_REC_N          2048          /* about 34 minutes */
 #define MAINS_REC_NO_TE      INT32_MIN
-#define MAINS_REC_CORRECTED  0x01          /* period converted to reference seconds (esp_ppm) */
+#define MAINS_REC_CORRECTED  0x01          /* frequency in reference seconds */
+#define MAINS_REC_PHASE      0x02          /* frequency from the phase at consecutive reference edges */
 #define MAINS_REC_TQ_SHIFT   4             /* tb_tq_t of the UTC label */
 
 /**

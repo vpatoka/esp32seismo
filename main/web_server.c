@@ -885,18 +885,38 @@ static esp_err_t api_status_handler(httpd_req_t *req)
     num(ma, sizeof(ma), ms.enabled ? ms.freq_avg_hz : NAN, 5);
     num(mlo, sizeof(mlo), ms.enabled ? ms.freq_min_hz : NAN, 5);
     num(mhi, sizeof(mhi), ms.enabled ? ms.freq_max_hz : NAN, 5);
-    num(mte, sizeof(mte), ms.enabled && ms.time_error_valid ? ms.time_error_ms : NAN, 1);
+    num(mte, sizeof(mte), ms.enabled && ms.time_error_valid ? ms.time_error_ms : NAN, 3);
     char grid_utc[24] = "null";
     if (ms.clock_utc_ms) snprintf(grid_utc, sizeof(grid_utc), "%lld", (long long)ms.clock_utc_ms);
     const char *capture = ms.enabled ? (ms.capture_hw ? "mcpwm" : "isr") : "";
     const char *pcnt_json = "";
 #ifdef VSEISMO_MAINS_PCNT_DIAG
     /* Static: only the httpd task runs this, and its stack is the tight one. */
-    static char pcnt[400];
+    static char pcnt[1100];
+    static char resid[MP_BINS * 10 + 4], drop[MP_BINS * 7 + 4];
     char gate_us[12] = "null", raw[12] = "null", filtered[12] = "null", accepted[12] = "null";
-    char count_hz[24], fit_rms[24];
+    char count_hz[24], fit_rms[24], count_te[24], slope_hz[24], bias[24];
     num(count_hz, sizeof(count_hz), ms.diag_count_freq_hz, 5);
     num(fit_rms, sizeof(fit_rms), ms.diag_fit_points ? ms.diag_fit_rms_us : NAN, 1);
+    num(count_te, sizeof(count_te), ms.diag_count_te_ms, 1);
+    num(slope_hz, sizeof(slope_hz), ms.diag_slope_hz, 6);
+    num(bias, sizeof(bias), ms.diag_bias_mhz, 4);
+    /* Residual by position in the reference second, 50 ms bins: the
+     * fingerprint of a timestamp distortion locked to the reference. */
+    strcpy(resid, "null");
+    strcpy(drop, "null");
+    if (ms.diag_resid_valid) {
+        int ro = 0, dro = 0;
+        resid[ro++] = '['; drop[dro++] = '[';
+        for (int i = 0; i < MP_BINS; i++) {
+            char v[16];
+            num(v, sizeof(v), ms.diag_resid_us[i], 1);
+            ro += snprintf(resid + ro, sizeof(resid) - ro, "%s%s", i ? "," : "", v);
+            dro += snprintf(drop + dro, sizeof(drop) - dro, "%s%u", i ? "," : "", (unsigned)ms.diag_drop[i]);
+        }
+        snprintf(resid + ro, sizeof(resid) - ro, "]");
+        snprintf(drop + dro, sizeof(drop) - dro, "]");
+    }
     capture = ms.enabled ? "pcnt" : "";
     if (ms.diag_gate_valid) {
         snprintf(gate_us, sizeof(gate_us), "%lu", (unsigned long)ms.diag_gate_us);
@@ -907,11 +927,14 @@ static esp_err_t api_status_handler(httpd_req_t *req)
     int pn = snprintf(pcnt, sizeof(pcnt),
         ",\"pcnt\":{\"gate_valid\":%s,\"gate_us\":%s,\"raw_pulses\":%s,\"filtered_pulses\":%s,"
         "\"accepted_pulses\":%s,\"filter_ns\":%d,\"lockout_us\":%d,\"counter_modulus\":%d,"
-        "\"avg_gates\":%lu,\"avg_target\":%d,\"count_freq_hz\":%s,\"fit_points\":%u,\"fit_rms_us\":%s}",
+        "\"avg_gates\":%lu,\"avg_target\":%d,\"count_freq_hz\":%s,\"fit_points\":%u,\"fit_rms_us\":%s,"
+        "\"count_te_ms\":%s,\"slope_hz\":%s,\"fit_bias_mhz\":%s,\"phase_runs\":%lu,"
+        "\"resid_us\":%s,\"resid_drop\":%s}",
         ms.diag_gate_valid ? "true" : "false", gate_us, raw, filtered, accepted,
         MAINS_DIAG_FILTER_NS, MAINS_DIAG_LOCKOUT_US, MAINS_DIAG_COUNTER_MODULUS,
         (unsigned long)ms.diag_avg_gates, MAINS_DIAG_AVG_GATES, count_hz,
-        (unsigned)ms.diag_fit_points, fit_rms);
+        (unsigned)ms.diag_fit_points, fit_rms, count_te, slope_hz, bias,
+        (unsigned long)ms.diag_phase_runs, resid, drop);
     if (pn < 0 || pn >= (int)sizeof(pcnt)) return send_json_err(req, "PCNT status overflow");
     pcnt_json = pcnt;
     /* The counting build doesn't measure cycles, missed or dips: null, so the
@@ -922,7 +945,7 @@ static esp_err_t api_status_handler(httpd_req_t *req)
         "\"last_dip_ms\":null,\"storm_trips\":%lu,\"storm_latched\":%s",
         (unsigned long)ms.glitches, (unsigned long)ms.storm_trips, ms.storm_latched ? "true" : "false");
     if (en < 0 || en >= (int)sizeof(edge_json)) return send_json_err(req, "status overflow");
-    static char mb[896];
+    static char mb[1600];
 #else
     char edge_json[200];
     int en = snprintf(edge_json, sizeof(edge_json),
