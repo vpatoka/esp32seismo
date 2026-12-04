@@ -55,13 +55,31 @@ h1{margin:0;font-size:2.3rem;line-height:1.1;font-weight:680;letter-spacing:.01e
 .spec{background:var(--paper);border:1px solid var(--line);border-radius:3px}
 .spec canvas{display:block;width:100%;height:220px}
 .mains-panel h2{font-size:1.05rem;font-weight:620;margin:0 0 8px}
-.mains-clocks{display:flex;flex-wrap:wrap;gap:8px 32px;margin-bottom:10px}
-.mains-clocks div:not([hidden]){display:grid;gap:2px}
-.mains-clock-label{color:var(--muted);font-size:.86rem}
-.mains-clocks output{font-weight:600}
+/* Reference clock and clock under test, side by side; the offset spans both. */
+.mains-clocks{display:grid;grid-template-columns:1fr 1fr;gap:12px 32px;margin-bottom:12px}
+.mains-clock{display:grid;gap:2px;align-content:start;padding-left:10px;border-left:3px solid var(--line)}
+.mains-clock.ref{border-left-color:var(--ink0)}
+.mains-clock[hidden]{display:none}
+.mains-role{color:var(--muted);font-size:.8rem}
+.mains-clock-label{color:var(--muted);font-size:.86rem;display:flex;align-items:center;gap:6px}
+.mains-clock output{font-weight:600;font-size:1.05rem}
+.mains-note{color:var(--muted);font-size:.8rem}
+.tag{font-size:.74rem;line-height:1.35;padding:0 5px;border:1px solid currentColor;border-radius:3px;color:var(--muted)}
+.tag.ok{color:var(--ok)}.tag.warn{color:var(--warn)}.tag.bad{color:var(--bad)}
+.mains-diff{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;align-items:baseline;
+  margin:0 0 10px;padding-top:8px;border-top:1px solid var(--line)}
+.mains-diff>div{display:contents}
+.mains-diff>div[hidden]{display:none}
+.mains-diff dt{color:var(--muted);font-size:.86rem}
+.mains-diff dd{margin:0}
+.offset{font-size:1.6rem;font-weight:640;line-height:1.2;color:var(--muted);margin-right:8px}
+.offset.ok{color:var(--ok)}.offset.warn{color:var(--warn)}.offset.bad{color:var(--bad)}
+.offset.idle{font-size:.95rem;font-weight:500}
 .mains{background:var(--paper);border:1px solid var(--line);border-radius:3px}
 .mains canvas{display:block;width:100%;height:160px}
+.mains.te canvas{height:110px}
 .cap{font-size:.86rem;color:var(--muted);margin:6px 0 22px;max-width:80ch}
+.cap.tight{margin-bottom:12px}
 
 details{border-top:1px solid var(--line);padding:2px 0}
 details:last-of-type{border-bottom:1px solid var(--line)}
@@ -95,7 +113,7 @@ progress{width:220px;height:10px}
 
 @media (max-width:720px){
   h1{font-size:1.8rem}
-  .readouts,.chcols{grid-template-columns:1fr}
+  .readouts,.chcols,.mains-clocks{grid-template-columns:1fr}
   .drum canvas{height:280px}
 }
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
@@ -144,17 +162,28 @@ progress{width:220px;height:10px}
 <section class="mains-panel" aria-labelledby="mains-title">
   <h2 id="mains-title">Mains frequency deviation</h2>
   <div class="mains-clocks">
-    <div><label for="rtc-clock" class="mains-clock-label">DS3231 clock</label>
-      <output id="rtc-clock" aria-live="off">Waiting for station</output></div>
-    <div id="grid-count-box" hidden><label for="grid-count" class="mains-clock-label">TLV3501 pulse count</label>
-      <output id="grid-count" aria-live="off"></output></div>
-    <div><label for="grid-clock" class="mains-clock-label">TLV3501 clock · 60 cycles per second</label>
-      <output id="grid-clock" aria-live="off">Waiting for station</output></div>
-    <div id="grid-offset-box" hidden><label for="grid-offset" class="mains-clock-label">Mains minus station UTC</label>
-      <output id="grid-offset" aria-live="off"></output></div>
+    <div class="mains-clock ref"><span class="mains-role">Reference</span>
+      <label for="sys-clock" class="mains-clock-label">System clock <span class="tag" id="sys-tq">waiting</span></label>
+      <output id="sys-clock" aria-live="off">Waiting for station</output>
+      <span class="mains-note" id="sys-note"></span></div>
+    <div class="mains-clock"><span class="mains-role">Under test</span>
+      <label for="grid-clock" class="mains-clock-label">Mains clock, 60 cycles a second</label>
+      <output id="grid-clock" aria-live="off">Waiting for station</output>
+      <span class="mains-note" id="grid-note">Counted from TLV3501 zero crossings.</span></div>
+    <div class="mains-clock" id="rtc-clock-box" hidden><span class="mains-role">Holdover</span>
+      <label for="rtc-clock" class="mains-clock-label">DS3231 clock</label>
+      <output id="rtc-clock" aria-live="off"></output></div>
   </div>
+  <dl class="mains-diff">
+    <div id="grid-offset-box" hidden><dt><label for="grid-offset">Mains minus system clock</label></dt>
+      <dd><output id="grid-offset" class="offset idle" aria-live="off"></output><span class="mains-note" id="grid-offset-note"></span></dd></div>
+    <div id="grid-count-box" hidden><dt><label for="grid-count">TLV3501 pulse count</label></dt>
+      <dd><output id="grid-count" aria-live="off"></output></dd></div>
+  </dl>
   <div class="mains"><canvas id="mains" role="img" aria-label="Signed frequency deviation from 60 Hz over the last ten minutes"></canvas></div>
-  <p class="cap" id="mainscap">0 mHz = 60.000 Hz. Waiting for station readings.</p>
+  <p class="cap tight" id="mainscap">0 mHz = 60.000 Hz. Waiting for station readings.</p>
+  <div class="mains te"><canvas id="mains-te" role="img" aria-label="Mains clock minus system clock in milliseconds over the last ten minutes"></canvas></div>
+  <p class="cap" id="tecap">Mains minus system clock, in whole cycles of 16.7 ms. Appears once the mains clock has a UTC anchor.</p>
 </section>
 
 <details id="p-noise">
@@ -528,15 +557,15 @@ function status(){
     if(seq<lastStatusSeq)return;
     lastStatusSeq=seq;
     if(err||!s){
-      mainsPush(null,null,false);
+      mainsPush(null,false);
       setDot('d-wifi','bad');$('s-wifi').textContent='station not answering';return;
     }
     S.status=s;
-    mainsPush(s.rtc,s.mains,true,s.ref&&s.ref.type);
+    mainsPush(s,true);
     $('code').textContent=s.network+'.'+s.station;
     $('sub').textContent='vseismo '+s.fw+', up '+dur(s.uptime);
     if(s.time.valid){$('utc').textContent=utcStr(s.utc_ms,true)+' UTC';}
-    var tq=s.time.quality||(s.time.src==='ntp'?'ntp':s.time.valid?'rtc':'none');   // older firmware: no quality
+    var tq=timeQ(s);
     setDot('d-time',tq==='pps'||tq==='ntp'?'ok':tq==='rtc'?'warn':'bad');
     var ntpTxt=s.time.ntp_age>=0?'NTP synced '+dur(s.time.ntp_age)+' ago':'no NTP yet';
     $('s-time').textContent=tq==='pps'?'GPS PPS, '+ntpTxt:tq==='ntp'?'NTP, synced '+dur(s.time.ntp_age)+' ago':
@@ -579,34 +608,73 @@ function status(){
   });
 }
 /* ── mains monitor: reuse status polling, keep history in this tab ─────── */
-var MAINS_WINDOW=10*60*1000,MAINS_MAX_GAP=4500,MAINS_NOM=60;
-var mainsPoints=[];
+var MAINS_WINDOW=10*60*1000,MAINS_MAX_GAP=4500,MAINS_NOM=60,MAINS_CYCLE_MS=1000/MAINS_NOM;
+var TE_WARN_MS=1000,TE_BAD_MS=5000;    // |mains minus system clock| colour steps
+var mainsPoints=[],mainsTePoints=[];
+var TQ_TAG={pps:['GPS PPS','ok','NTP names the second, GPS PPS times it'],
+  ntp:['NTP','ok','NTP, slewed, ms-grade'],rtc:['RTC seed','warn','RTC seed, no NTP yet'],
+  none:['not set','bad','No wall-clock time']};
+function timeQ(s){return s.time.quality||(s.time.src==='ntp'?'ntp':s.time.valid?'rtc':'none');}   // older firmware: no quality
 function deviation(f){return Number.isFinite(f)?(f-MAINS_NOM)*1000:null;}
 function signed(v,d){
   var n=Number(v.toFixed(d));
   return (n>0?'+':n<0?'−':'')+Math.abs(n).toFixed(d);
 }
-function mainsPush(r,m,online,ref){
+function utcMsStr(ms){var r=Math.round(ms),f=((r%1000)+1000)%1000;
+  return utcStr(r,true)+'.'+('00'+f).slice(-3);}
+function trimWindow(a,t){while(a.length&&a[0].t<t-MAINS_WINDOW)a.shift();}
+function mainsPush(s,online){
+  var m=s&&s.mains,r=s&&s.rtc,ref=s&&s.ref&&s.ref.type;
   var enabled=!!(m&&m.enabled),present=enabled&&m.present;
   var pcnt=enabled&&m.capture==='pcnt'?m.pcnt:null;
+  var te=present&&Number.isFinite(m.time_error_ms)?m.time_error_ms:null;
+  var clk=present&&Number.isFinite(m.clock_utc_ms)?m.clock_utc_ms:null;
   var v=present?deviation(m.freq_hz):null,t=performance.now();
-  mainsPoints.push({t:t,v:v});
-  while(mainsPoints[0].t<t-MAINS_WINDOW)mainsPoints.shift();
+  mainsPoints.push({t:t,v:v});mainsTePoints.push({t:t,v:te});
+  trimWindow(mainsPoints,t);trimWindow(mainsTePoints,t);
 
-  $('rtc-clock').textContent=r&&Number.isFinite(r.utc_s)?utcStr(r.utc_s*1000,true)+' UTC':
-    !online?'Unavailable':r&&!r.enabled?'Not enabled':'No valid RTC reading';
-  $('grid-count-box').hidden=!pcnt;
-  $('grid-offset-box').hidden=!pcnt;
-  $('grid-clock').textContent=present&&Number.isFinite(m.clock_utc_ms)?utcStr(m.clock_utc_ms,true)+' UTC':
+  /* Both clocks are shown at the same instant: the reference edge the mains
+     clock was read at. clock_utc_ms - time_error_ms is the system clock there;
+     under PPS that edge is a whole UTC second. Otherwise the reply's own time. */
+  var tq=s?timeQ(s):'none',tag=TQ_TAG[tq]||TQ_TAG.none,edge=null;
+  if(clk!=null&&te!=null){edge=clk-te;if(tq==='pps')edge=Math.round(edge/1000)*1000;}
+  var edgeName=ref==='gps'?'GPS PPS edge':ref==='rtc'?'SQW edge':'reference edge';
+  $('sys-tq').textContent=online?tag[0]:'offline';
+  $('sys-tq').className='tag '+(online?tag[1]:'');
+  $('sys-clock').textContent=!online?'Unavailable':!s.time.valid?'Not set':
+    edge!=null?utcMsStr(edge)+' UTC':utcStr(s.utc_ms,true)+' UTC';
+  $('sys-note').textContent=!online?'':(edge!=null?'At the last '+edgeName+'. ':s.time.valid?'Now. ':'')+tag[2]+'.';
+
+  $('grid-clock').textContent=clk!=null?utcMsStr(edge!=null?edge+te:clk)+' UTC':
     !online?'Unavailable':!enabled?'Mains input off':pcnt?
       (!pcnt.gate_valid?'No valid reference window':(pcnt.avg_gates||0)<(pcnt.avg_target||60)?'Waiting for a valid count run':'Waiting for a UTC anchor'):
       !present?'No zero-cross signal':'Waiting for a valid run';
+  $('grid-note').textContent='Counted from TLV3501 zero crossings'+(edge!=null?', same edge.':'.');
+
+  $('rtc-clock-box').hidden=!(r&&r.enabled);
+  if(r&&r.enabled)$('rtc-clock').textContent=Number.isFinite(r.utc_s)?utcStr(r.utc_s*1000,true)+' UTC':'No valid RTC reading';
+
+  $('grid-offset-box').hidden=!enabled;
+  var off=$('grid-offset'),a=te!=null?Math.abs(te):null;
+  off.textContent=te!=null?signed(te,1)+' ms':present?'Waiting for a UTC anchor':'Unavailable';
+  off.className='offset '+(a==null?'idle':a>=TE_BAD_MS?'bad':a>=TE_WARN_MS?'warn':'ok');
+  var cyc=te!=null?Math.round(te/MAINS_CYCLE_MS):0,ac=Math.abs(cyc);
+  $('grid-offset-note').textContent=te==null?'':(cyc?ac+(ac===1?' cycle ':' cycles ')+(cyc>0?'ahead':'behind'):'in step')+
+    (m.anchor_age_s>=0?', anchored '+dur(m.anchor_age_s)+' ago':'');
+
+  $('grid-count-box').hidden=!pcnt;
   if(pcnt){
     var refName=ref==='rtc'?'SQW':ref==='gps'?'GPS PPS':'reference';
     $('grid-count').textContent=pcnt.gate_valid?(pcnt.accepted_pulses!=null?pcnt.accepted_pulses:pcnt.filtered_pulses)+' pulses in the last '+refName+' second':
       'Waiting for a valid '+refName+' second';
-    $('grid-offset').textContent=Number.isFinite(m.time_error_ms)?signed(m.time_error_ms,1)+' ms':'Unavailable';
   }
+
+  var tc='Mains minus system clock, in whole cycles of 16.7 ms. ',f0=null,fl=null;
+  for(var q of mainsTePoints)if(q.v!=null){if(!f0)f0=q;fl=q;}
+  if(f0&&fl!==f0)tc+='Change over the last '+dur(Math.round((fl.t-f0.t)/1000))+': '+signed(fl.v-f0.v,1)+
+    ' ms. A steady climb means extra counts, a steady fall lost ones.';
+  else tc+=te!=null?'The trend appears after a few readings.':'Appears once the mains clock has a UTC anchor.';
+  $('tecap').textContent=tc;
 
   var cap='0 mHz = 60.000 Hz. ';
   if(pcnt){
@@ -632,18 +700,24 @@ function mainsPush(r,m,online,ref){
   if(!$('pause').checked)drawMains();
 }
 function drawMains(){
-  var c=fit($('mains')),g=c.g,W=c.w,H=c.h;
+  plotMains('mains',mainsPoints,20,'mHz',false);
+  plotMains('mains-te',mainsTePoints,50,'ms',true);   // whole-cycle steps
+}
+/* Ten-minute plot around zero; amp doubles until every point fits. step draws
+   a staircase: the value holds until the next reading. */
+function plotMains(id,pts,amp,unit,step){
+  var c=fit($(id)),g=c.g,W=c.w,H=c.h;
   var left=62,right=W-14,top=22,bottom=H-24,mid=(top+bottom)/2;
   if(right<=left)return;
-  var end=mainsPoints.length?mainsPoints[mainsPoints.length-1].t:performance.now();
-  var oldest=end-MAINS_WINDOW,amp=20;
-  for(var p of mainsPoints)if(p.v!=null)while(Math.abs(p.v)>amp*.9)amp*=2;
+  var end=pts.length?pts[pts.length-1].t:performance.now();
+  var oldest=end-MAINS_WINDOW;
+  for(var p of pts)if(p.v!=null)while(Math.abs(p.v)>amp*.9)amp*=2;
   var xAt=function(t){return left+(right-left)*(t-oldest)/MAINS_WINDOW;};
   var yAt=function(v){return mid-v*(mid-top)/amp;};
   var grid=css('--grid'),zero=css('--muted');
   g.fillStyle=css('--paper');g.fillRect(0,0,W,H);
   g.fillStyle=zero;g.font='11px system-ui,sans-serif';g.lineWidth=1;g.lineCap='butt';
-  g.textAlign='right';g.textBaseline='middle';g.fillText('mHz',left-8,10);
+  g.textAlign='right';g.textBaseline='middle';g.fillText(unit,left-8,10);
   for(var i=-2;i<=2;i++){
     var tick=i*amp/2,y=Math.round(yAt(tick))+.5;
     g.strokeStyle=tick?grid:zero;
@@ -658,13 +732,13 @@ function drawMains(){
     g.fillText(min?'−'+min+' min':'now',x,bottom+13);
   }
   g.strokeStyle=css('--ink0');g.lineWidth=1.5;g.lineCap='round';g.beginPath();
-  var prev=null;
-  for(var point of mainsPoints){
+  var prev=null,prevY=0;
+  for(var point of pts){
     if(point.v==null){prev=null;continue;}
     var px=xAt(point.t),py=yAt(point.v);
-    if(prev!=null&&point.t-prev<=MAINS_MAX_GAP)g.lineTo(px,py);
+    if(prev!=null&&point.t-prev<=MAINS_MAX_GAP){if(step)g.lineTo(px,prevY);g.lineTo(px,py);}
     else{g.moveTo(px,py);g.lineTo(px+.01,py);}  // keep isolated readings visible
-    prev=point.t;
+    prev=point.t;prevY=py;
   }
   g.stroke();
 }
