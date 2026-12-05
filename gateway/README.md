@@ -23,7 +23,7 @@ station 192.168.1.50 ──HTTP pull──► bridge ──DataLink──► rin
 | `bridge` | built from `bridge/` | Polls `/api/wave`, journals raw replies, packs 512-byte Steim2 miniSEED 2 records, writes them to ringserver with acknowledgement |
 | `ringserver` | `earthscope/ringserver:4.5.6` | Ring buffer on disk, SDS archive of every record, SeedLink v3 and v4 on port 18000 |
 | `sds-prune` | `busybox:1.37.0` | Once a day, deletes SDS day files older than `SDS_KEEP_DAYS` (365 by default, about 10 GB). 0 keeps everything |
-| `helicorder` | built from `helicorder/` | Every 10 minutes, draws the last 24 h of each channel from the SDS archive as a helicorder image (one line per hour), and the mains frequency from the bridge's per-second archive. No network |
+| `helicorder` | built from `helicorder/` | Every 10 minutes, draws 24 h seismic helicorders and the mains frequency chart. Hourly, also draws long-window mains phase and stability. No network |
 | `helicorder-web` | `busybox:1.37.0` | Serves the helicorder images and page on `LAN_ADDR:8088`, read-only |
 | `slink2dali` | built from `slink2dali/` (EarthScope v0.8) | Relay mode: reads local SeedLink, writes the relay's DataLink through the tunnel, resumes from its state file |
 | `autossh` | built from `autossh/` | Relay mode: keeps the SSH tunnel to the relay up. The key may open only that one forward |
@@ -133,6 +133,7 @@ git diff --stat "$old" HEAD
 | Changed | On the gateway |
 |---|---|
 | `gateway/bridge/` | `docker compose up -d --build bridge` |
+| `gateway/helicorder/` | `docker compose up -d --build helicorder` |
 | `gateway/ringserver/ring.conf` | `docker compose restart ringserver` |
 | `gateway/compose.yaml`, or your `.env` | `docker compose up -d` |
 | `gateway/slink2dali/`, `gateway/autossh/` | relay mode only: `docker compose up -d --build` |
@@ -170,7 +171,12 @@ To roll back, `git checkout "$old"` (or `git revert` the commit) and repeat the 
 
 The page also shows `mains.png`, the last 24 hours of mains frequency from the bridge's per-second CSVs (see "Mains frequency archive"): the deviation from 60 Hz in mHz as 1 s values with their 60 s mean over a zero line, and the time error under it, on the same UTC and local time axis. Gaps longer than 5 s stay blank, and the footer gives the mean, minimum and maximum frequency and how much of the window the archive covers. The chart appears once the archive has rows; until then the page shows the seismic channels only.
 
-On the reference box (Atom x5-Z8350) check one pass before relying on the interval: `docker compose logs helicorder` prints the seconds per channel. On a desktop CPU a 24 h channel at 100 SPS takes about 1.5 s.
+Two more charts use a rolling window of up to 30 days and refresh hourly, independently of the 24 h chart:
+
+- `mains_phase.png`: the recorded grid time error in seconds versus Modified Julian Date (UTC). Positive means the mains clock is ahead. The red trace uses the first recorded phase in each complete UTC minute. Missing or duplicate seconds and detectable anchor changes leave breaks. Phase is relative to the station's anchor, not an absolute offset. Older whole-cycle records can drift, and the CSV doesn't identify every reset or record which firmware generated each row.
+- `mains_mdev.png`: overlapping modified Allan deviation (MDEV) of the fractional frequency `(freq_hz - 60) / 60`, using complete 60 s means of corrected GPS PPS records. Averaging times double from 60 s. No term spans a missing or excluded minute, and a point needs at least 10 valid overlapping terms. The table shows their counts, not the number of independent estimates or a confidence interval. The chart appears once enough suitable data has accumulated.
+
+On the reference box (Atom x5-Z8350) check one pass before relying on the interval: `docker compose logs helicorder` prints the seconds per channel and per mains history refresh. On a desktop CPU a 24 h channel at 100 SPS takes about 1.5 s. The first long-window pass reads all available days; later passes reuse completed-day minute summaries in memory and reread the current UTC day.
 
 ## Mains frequency archive
 
@@ -211,7 +217,7 @@ For a contribution to an open grid-frequency database, these files are close to 
 | `bridge/state.json` | Station boot id and per-channel cursor |
 | `bridge/mains/` | Mains frequency, one CSV per UTC day (`YYYY-MM-DD.csv`, gzipped once a later day starts), and its own `state.json` cursor. Kept `MAINS_KEEP_DAYS` (0 = forever) |
 | `ring/` | ringserver packet buffer (512 MB) |
-| `helicorder/` | One PNG per channel (`NET.STA.LOC.CHAN.png`) and `index.html`, rewritten every `HELI_INTERVAL_S` |
+| `helicorder/` | One PNG per channel (`NET.STA.LOC.CHAN.png`), `mains.png` and `index.html` refreshed every `HELI_INTERVAL_S`; `mains_phase.png` and `mains_mdev.png` refreshed hourly when data permits |
 | `slink2dali/` | Relay mode: its SeedLink state file |
 | `ssh/` | Relay mode: tunnel key and the relay's host key |
 

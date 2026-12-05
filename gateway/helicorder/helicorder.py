@@ -12,6 +12,8 @@ index.html go to OUT_DIR, each written to a temporary name and renamed.
 With MAINS_DIR set (the bridge's per-second mains CSVs), the same pass also
 draws the last HELI_HOURS of mains frequency: deviation from 60 Hz in mHz
 (1 s values and their 60 s mean) over the time error, as mains.png.
+Hourly it also draws the recorded phase and modified Allan deviation from
+up to 30 days of the same archive.
 
 Reads the archive only; no network.
 """
@@ -19,6 +21,8 @@ Reads the archive only; no network.
 import csv
 import gzip
 import html
+import io
+import math
 import os
 import sys
 import tempfile
@@ -312,6 +316,254 @@ def render_mains(cfg, end):
             "covered": covered}
 
 
+DAY_S = 86400
+MAINS_HISTORY_DAYS = 30
+MAINS_HISTORY_REFRESH_S = 3600
+MAINS_HISTORY_HEIGHT_PX = 540
+MAINS_MDEV_MIN_TERMS = 10   # overlapping terms, not independent estimates
+MAINS_PHASE_STEP_S = 0.025  # tolerate the old whole-cycle (16.7 ms) time error
+MJD_UNIX_EPOCH = 40587
+MAINS_QUALITY = {"rtc": 1, "ntp": 2, "pps": 3}
+
+
+def summarize_mains_day(day, files):
+    """Reduce one UTC day's CSVs to minute arrays for the long-window plots.
+
+    Use complete UTC minutes only. Keep the first recorded phase and the
+    last phase advanced one second, to check for breaks at minute boundaries.
+    The stability input is the mean fractional frequency of corrected PPS
+    rows, independent of changes to the phase anchor.
+    """
+    if not files:
+        empty = np.full(DAY_S // MAINS_MEAN_S, np.nan)
+        return empty, empty, empty, np.zeros(len(empty), dtype=np.uint8)
+    day_prefix = day + "T"
+    y = np.full(DAY_S, np.nan)
+    phase = np.full(DAY_S, np.nan)
+    quality = np.zeros(DAY_S, dtype=np.uint8)
+    corrected = np.zeros(DAY_S, dtype=bool)
+    seen = np.zeros(DAY_S, dtype=bool)
+    for path, opener in files:
+        # Read the whole file before using any row. At the day rollover the
+        # bridge appends a gzip member and then removes the plain file, so a
+        # .csv.gz can be cut short mid-member. Skip it rather than take a
+        # truncated last row; once the file changes, so does the cache key.
+        try:
+            with opener(path, "rt", encoding="utf-8", newline="") as fh:
+                text = fh.read()
+        except (EOFError, OSError, UnicodeDecodeError):
+            continue
+        for row in csv.DictReader(io.StringIO(text, newline="")):
+            utc = row.get("utc") or ""
+            # Reject repeat headers, truncated UTC strings and rows whose
+            # date is not the filename's date.
+            if len(utc) != 20 or not utc.startswith(day_prefix) or not utc.endswith("Z"):
+                continue
+            try:
+                dt = datetime.fromisoformat(utc)
+            except ValueError:
+                continue
+            i = dt.hour * 3600 + dt.minute * 60 + dt.second
+            if seen[i]:
+                # The CSV has no per-row boot ID: don't guess which
+                # value belongs to a second written more than once.
+                y[i] = phase[i] = np.nan
+                continue
+            seen[i] = True
+            try:
+                freq = float(row["freq_hz"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            y[i] = (freq - 60.0) / 60.0 if math.isfinite(freq) else np.nan
+            try:
+                te = float(row.get("time_error_ms")) / 1000.0
+                phase[i] = te if math.isfinite(te) else np.nan
+            except (TypeError, ValueError):
+                pass
+            quality[i] = MAINS_QUALITY.get(row.get("time_quality"), 0)
+            corrected[i] = row.get("corrected") == "1"
+
+    y, phase, quality, corrected = (a.reshape(-1, MAINS_MEAN_S) for a in (y, phase, quality, corrected))
+    valid_y = (np.isfinite(y) & corrected & (quality == MAINS_QUALITY["pps"])).all(axis=1)
+    minute_y = np.where(valid_y, y.mean(axis=1), np.nan)
+    # The frequency at t describes [t, t+1). If the recorded phase change
+    # disagrees with it by much more than one cycle, don't join the samples.
+    steps = np.abs(np.diff(phase, axis=1) - y[:, :-1])
+    valid_phase = (np.isfinite(phase) & np.isfinite(y)).all(axis=1) & (
+        (steps <= MAINS_PHASE_STEP_S) & (np.diff(quality.astype(int), axis=1) == 0)).all(axis=1)
+    return (minute_y, np.where(valid_phase, phase[:, 0], np.nan),
+            np.where(valid_phase, phase[:, -1] + y[:, -1], np.nan), quality[:, 0].copy())
+
+
+class MainsHistory:
+    """Cache minute summaries of completed days, not second-by-second data."""
+
+    def __init__(self):
+        self.days = {}
+        self.last_refresh = None
+        self.results = []
+
+    def load(self, path, end):
+        finish = int(end.timestamp) // MAINS_MEAN_S * MAINS_MEAN_S
+        start = finish - MAINS_HISTORY_DAYS * DAY_S
+        combined, cache = [], {}
+        # The current file may still be growing. Always reread that UTC day.
+        today = int(end.timestamp) // DAY_S * DAY_S
+        for day_s in range(start // DAY_S * DAY_S, finish, DAY_S):
+            day = datetime.fromtimestamp(day_s, timezone.utc).date().isoformat()
+            files, signature = [], []
+            for suffix, opener in ((".csv.gz", gzip.open), (".csv", open)):
+                full = os.path.join(path, day + suffix)
+                try:
+                    st = os.stat(full)
+                except FileNotFoundError:
+                    continue
+                files.append((full, opener))
+                signature.append((full, st.st_ino, st.st_size, st.st_mtime_ns))
+            key = (day, tuple(signature))
+            summary = self.days.get(key)
+            if summary is None:
+                summary = summarize_mains_day(day, files)
+            if day_s < today:
+                cache[key] = summary
+            lo = max(0, (start - day_s) // MAINS_MEAN_S)
+            hi = min(DAY_S, finish - day_s) // MAINS_MEAN_S
+            combined.append(tuple(a[lo:hi] for a in summary))
+        self.days = cache
+        return np.arange(start, finish, MAINS_MEAN_S), *(np.concatenate(a) for a in zip(*combined))
+
+    def plots(self, cfg, end, log):
+        now = end.timestamp
+        if self.last_refresh is not None and 0 <= now - self.last_refresh < MAINS_HISTORY_REFRESH_S:
+            return self.results
+        t0 = time.monotonic()
+        try:
+            t, y, phase, after, quality = self.load(cfg["mains_dir"], end)
+        except Exception as e:
+            # Leave last_refresh alone so the next pass tries again.
+            log(f"mains history: load failed: {e}")
+            return self.results
+        self.last_refresh = now
+        results = []
+        for render_plot, args in ((render_mains_phase, (t, phase, after, quality)),
+                                  (render_mains_mdev, (y,))):
+            try:
+                r = render_plot(cfg, *args)
+            except Exception as e:
+                log(f"{render_plot.__name__}: render failed: {e}")
+                continue
+            if r is not None:
+                r["updated"] = int(now)
+                results.append(r)
+        self.results = results
+        log(f"mains history: {time.monotonic() - t0:.1f} s, {len(results)} plot(s)")
+        return results
+
+
+def phase_trace(t, phase, after, quality):
+    """Minute snapshots, with a line break at gaps and detectable resets."""
+    ok = np.isfinite(phase)
+    t, phase, after, quality = t[ok], phase[ok], after[ok], quality[ok]
+    breaks = np.flatnonzero((np.diff(t) != MAINS_MEAN_S) | (quality[1:] != quality[:-1]) |
+                            (np.abs(phase[1:] - after[:-1]) > MAINS_PHASE_STEP_S)) + 1
+    return np.insert(t.astype(float), breaks, np.nan), np.insert(phase, breaks, np.nan)
+
+
+def modified_allan(y):
+    """(tau seconds, MDEV, term count) from non-overlapping 60 s y means.
+
+    At tau=m samples, take the difference of adjacent m-sample sums of y,
+    then sum m consecutive differences. Each result divided by m**2 is
+    one overlapping MDEV term, with variance equal to half its mean square.
+    Repeat on each continuous run; do not let a window cross missing data.
+    """
+    valid = np.isfinite(y)
+    edges = np.flatnonzero(np.diff(np.r_[False, valid, False]))
+    runs = [np.r_[0.0, np.cumsum(y[lo:hi])] for lo, hi in edges.reshape(-1, 2) if hi - lo >= 2]
+    longest = max((len(s) - 1 for s in runs), default=0)
+    rows = []
+    m = 1
+    while 3 * m - 1 <= longest:
+        squares, terms = 0.0, 0
+        for s in runs:
+            if len(s) < 3 * m:
+                continue
+            d = s[2*m:] - 2 * s[m:-m] + s[:-2*m]
+            cs = np.r_[0.0, np.cumsum(d)]
+            v = (cs[m:] - cs[:-m]) / (m * m)
+            squares += np.dot(v, v)
+            terms += len(v)
+        if terms >= MAINS_MDEV_MIN_TERMS:
+            rows.append((m * MAINS_MEAN_S, float(np.sqrt(squares / (2 * terms))), terms))
+        m *= 2
+    return rows
+
+
+def mains_history_figure(title):
+    fig = plt.figure(figsize=(WIDTH_PX / DPI, MAINS_HISTORY_HEIGHT_PX / DPI), dpi=DPI, facecolor="#FBFCFA")
+    fig.suptitle(title, color=LOCAL_COLOR, fontsize=21, y=0.965)
+    return fig
+
+
+def save_mains_history(fig, cfg, filename, caption):
+    path = os.path.join(cfg["out"], filename)
+    atomic_save(fig, path)
+    return {"id": caption, "path": path, "height": MAINS_HISTORY_HEIGHT_PX}
+
+
+def render_mains_phase(cfg, t, phase, after, quality):
+    x, p = phase_trace(t, phase, after, quality)
+    if not len(x):
+        return None
+    day_offset = int(x[0]) // DAY_S
+    fig = mains_history_figure("PHASE DATA")
+    try:
+        ax = fig.add_axes([0.10, 0.20, 0.87, 0.68])
+        ax.plot(x / DAY_S - day_offset, p, color=UTC_COLOR, lw=0.65, marker=".", markersize=1)
+        ax.ticklabel_format(axis="x", useOffset=False)
+        ax.set_xlabel(f"MJD − {day_offset + MJD_UNIX_EPOCH} (UTC)", color=LOCAL_COLOR)
+        ax.set_ylabel("Phase (seconds)", color=LOCAL_COLOR)
+        ax.grid(True, linestyle=":", color="#BFBFBF")
+        fig.text(0.5, 0.045, f"Mains clock minus reference, one recorded point per complete minute, "
+                 f"up to {MAINS_HISTORY_DAYS} days.\nPhase is relative to the station anchor; "
+                 "older cycle-count records may drift.", ha="center", fontsize=9, color=LOCAL_COLOR)
+        return save_mains_history(fig, cfg, "mains_phase.png", "Mains phase (time error)")
+    finally:
+        plt.close(fig)
+
+
+def render_mains_mdev(cfg, y):
+    rows = modified_allan(y)
+    if not rows:
+        return None
+    fig = mains_history_figure("FREQUENCY STABILITY")
+    try:
+        ax = fig.add_axes([0.105, 0.17, 0.60, 0.71])
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        tau, sigma, _ = np.asarray(rows).T
+        if (sigma > 0).any():
+            ax.plot(tau, np.where(sigma > 0, sigma, np.nan), color=UTC_COLOR, lw=0.8, marker="o", markersize=3)
+        else:
+            ax.text(0.5, 0.5, "MDEV is zero for these data", ha="center", transform=ax.transAxes)
+            ax.set_ylim(1e-8, 1e-3)
+        ax.set_xlim(tau[0] / 1.5, tau[-1] * 1.5)
+        ax.set_xlabel("Averaging time, τ (seconds)", color=LOCAL_COLOR)
+        ax.set_ylabel("Modified Allan deviation, σᵧ(τ)", color=LOCAL_COLOR)
+        ax.grid(True, which="both", linestyle=":", color="#BFBFBF")
+        inset = fig.add_axes([0.735, 0.20, 0.24, 0.67])
+        inset.axis("off")
+        table = inset.table(colLabels=["τ (s)", "σᵧ(τ)", "Terms"],
+                            cellText=[[f"{s:g}", f"{v:.2e}", f"{n}"] for s, v, n in rows], loc="upper center")
+        table.auto_set_font_size(False)
+        table.set_fontsize(8)
+        fig.text(0.5, 0.035, f"Complete 60 s means of corrected PPS records, up to {MAINS_HISTORY_DAYS} days.\n"
+                 "Terms overlap; counts are not confidence intervals.", ha="center", fontsize=9, color=LOCAL_COLOR)
+        return save_mains_history(fig, cfg, "mains_mdev.png", "Mains frequency stability (modified Allan deviation)")
+    finally:
+        plt.close(fig)
+
+
 def atomic_save(fig, path):
     d = os.path.dirname(path)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-", suffix=".png")
@@ -336,7 +588,7 @@ def atomic_write(path, text):
 
 def write_index(cfg, results, now):
     imgs = "\n".join(
-        f'<figure><img src="{html.escape(os.path.basename(r["path"]))}?t={int(now.timestamp)}" '
+        f'<figure><img src="{html.escape(os.path.basename(r["path"]))}?t={r.get("updated", int(now.timestamp))}" '
         f'alt="{html.escape(r["id"])}" width="{WIDTH_PX}" height="{r.get("height", HEIGHT_PX)}">'
         f'<figcaption>{html.escape(r["id"])}</figcaption></figure>'
         for r in results)
@@ -347,7 +599,8 @@ def write_index(cfg, results, now):
 <style>body{{font:15px system-ui,sans-serif;margin:16px;color:#1d2a26;background:#fafaf7}}
 img{{max-width:100%;height:auto;border:1px solid #ccc}}figure{{margin:0 0 20px}}figcaption{{color:#5b6b66}}</style>
 </head><body><h1>{title}</h1>
-<p>Last {cfg['hours']} h. Seismic channels: one line per hour, high-pass {cfg['highpass']:g} Hz, counts. Mains: frequency from the bridge's per-second archive.
+<p>Last {cfg['hours']} h: seismic channels (one line per hour, high-pass {cfg['highpass']:g} Hz, counts) and mains frequency.
+When available, mains phase and stability use up to {MAINS_HISTORY_DAYS} days and update hourly.
 Updated {now.strftime('%Y-%m-%d %H:%M:%S')} UTC; this page reloads every 5 minutes.</p>
 {imgs if imgs else '<p>No data in the archive for this window yet.</p>'}
 </body></html>
@@ -355,7 +608,7 @@ Updated {now.strftime('%Y-%m-%d %H:%M:%S')} UTC; this page reloads every 5 minut
     atomic_write(os.path.join(cfg["out"], "index.html"), page)
 
 
-def run_once(cfg, end=None, log=print):
+def run_once(cfg, end=None, log=print, mains_history=None):
     end = end or UTCDateTime()
     results = []
     client = None
@@ -392,6 +645,7 @@ def run_once(cfg, end=None, log=print):
                     f"mean {m['mean']:.4f} Hz")
         if m:
             results.append(m)
+        results.extend((mains_history or MainsHistory()).plots(cfg, end, log))
     write_index(cfg, results, end)
     return results
 
@@ -404,9 +658,10 @@ def main():
     except OSError:
         pass
     once = "--once" in sys.argv[1:]
+    mains_history = MainsHistory()
     while True:
         t0 = time.monotonic()
-        run_once(cfg, log=lambda m: print(m, flush=True))
+        run_once(cfg, log=lambda m: print(m, flush=True), mains_history=mains_history)
         if once:
             return
         time.sleep(max(30.0, cfg["interval"] - (time.monotonic() - t0)))

@@ -5,6 +5,7 @@ import gzip
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import matplotlib.image as mpimg
 import numpy as np
@@ -100,7 +101,7 @@ class Render(unittest.TestCase):
 HEADER = "utc,freq_hz,fit_points,fit_rms_us,edges,time_error_ms,corrected,time_quality\n"
 
 
-def mains_rows(t0, seconds, skip=()):
+def mains_rows(t0, seconds, skip=(), quality="pps"):
     rows = []
     for k in range(seconds):
         if any(a <= k < b for a, b in skip):
@@ -108,7 +109,7 @@ def mains_rows(t0, seconds, skip=()):
         t = t0 + k
         f = 60.0 + 0.02 * np.sin(2 * np.pi * k / 1800.0)
         te = "" if k < 60 else f"{(k - 60) * 0.5:.3f}"
-        rows.append(f"{t.strftime('%Y-%m-%dT%H:%M:%SZ')},{f:.6f},60,12.50,60,{te},1,ntp\n")
+        rows.append(f"{t.strftime('%Y-%m-%dT%H:%M:%SZ')},{f:.6f},60,12.50,60,{te},1,{quality}\n")
     return rows
 
 
@@ -167,13 +168,119 @@ class Mains(unittest.TestCase):
         self.assertIsNone(hc.render_mains(cfg, self.end))
         self.assertFalse(os.path.exists(os.path.join(self.out, "mains.png")))
 
-    def test_index_lists_mains(self):
-        res = hc.run_once(self.cfg, self.end, log=lambda m: None)
-        self.assertEqual([r["id"] for r in res], ["Mains frequency"])
+    def test_history_summaries_span_days_without_bridging_gap(self):
+        t, y, p, after, quality = hc.MainsHistory().load(self.dir, self.end)
+        self.assertEqual(np.count_nonzero(np.isfinite(y)), 110)
+        x, phase = hc.phase_trace(t, p, after, quality)
+        self.assertEqual(np.count_nonzero(np.isfinite(phase)), 109)
+        self.assertEqual(np.count_nonzero(np.isnan(phase)), 1)
+        midnight = self.end.timestamp - 3600
+        self.assertTrue(np.isfinite(x[x.tolist().index(midnight) - 1]))
+        self.assertAlmostEqual(phase[np.flatnonzero(x == midnight)[0]], 1.770)
+
+    def test_bad_minute_and_phase_resets(self):
+        t0 = self.end - 3600
+        day = t0.strftime("%Y-%m-%d")
+        rows = mains_rows(t0, 360)
+        # Duplicated second in minute 1; NTP second in minute 2.
+        rows.append(rows[65])
+        rows[129] = rows[129].replace(",pps\n", ",ntp\n")
+        # A reset within minute 3, then another on the minute 5 boundary.
+        for i in range(180, 360):
+            cols = rows[i].split(",")
+            cols[5] = str((100 if i < 210 else 500 if i < 300 else 20) + i * 0.5)
+            rows[i] = ",".join(cols)
+        name = os.path.join(self.dir, day + ".csv")
+        with open(name, "w", encoding="utf-8") as f:
+            f.write(HEADER + "".join(rows))
+        y, p, after, quality = hc.summarize_mains_day(day, [(name, open)])
+        self.assertEqual(np.flatnonzero(np.isfinite(y)).tolist(), [0, 3, 4, 5])
+        self.assertEqual(np.flatnonzero(np.isfinite(p)).tolist(), [4, 5])
+        x, phase = hc.phase_trace(np.arange(len(p)) * 60, p, after, quality)
+        self.assertEqual(x[[0, 2]].tolist(), [240, 300])
+        self.assertTrue(np.isnan(phase[1]))
+
+    def test_history_cache_reuses_completed_days_only(self):
+        history = hc.MainsHistory()
+        with patch.object(hc, "summarize_mains_day", wraps=hc.summarize_mains_day) as summary:
+            history.load(self.dir, self.end)
+            summary.reset_mock()
+            history.load(self.dir, self.end + 3600)
+            self.assertEqual([call.args[0] for call in summary.call_args_list], ["2026-11-30"])
+            summary.reset_mock()
+            archived = os.path.join(self.dir, "2026-11-29.csv.gz")
+            now = os.stat(archived)
+            os.utime(archived, ns=(now.st_atime_ns, now.st_mtime_ns + 1_000_000_000))
+            history.load(self.dir, self.end + 7200)
+            self.assertEqual([call.args[0] for call in summary.call_args_list], ["2026-11-29", "2026-11-30"])
+
+    def test_history_skips_truncated_gzip(self):
+        gz = os.path.join(self.dir, "2026-11-29.csv.gz")
+        with gzip.open(gz, "rt", encoding="utf-8") as f:
+            text = f.read()
+        # Mid-rollover: the plain file is complete, the gzip member is cut short.
+        with open(os.path.join(self.dir, "2026-11-29.csv"), "w", encoding="utf-8") as f:
+            f.write(text)
+        with open(gz, "rb") as f:
+            data = f.read()
+        with open(gz, "wb") as f:
+            f.write(data[:-40])
+        history = hc.MainsHistory()
+        y = history.load(self.dir, self.end)[1]
+        self.assertEqual(np.count_nonzero(np.isfinite(y)), 110)
+        # Only the truncated file left: that day drops out, the rest loads.
+        os.remove(os.path.join(self.dir, "2026-11-29.csv"))
+        y = history.load(self.dir, self.end)[1]
+        self.assertEqual(np.count_nonzero(np.isfinite(y)), 50)
+
+    def test_history_retries_after_failed_load(self):
+        history = hc.MainsHistory()
+        logs = []
+        with patch.object(history, "load", side_effect=OSError("busy")):
+            self.assertEqual(history.plots(self.cfg, self.end, logs.append), [])
+        self.assertIsNone(history.last_refresh)
+        self.assertTrue(any("load failed" in m for m in logs))
+        res = history.plots(self.cfg, self.end + 600, logs.append)
+        self.assertEqual([os.path.basename(r["path"]) for r in res], ["mains_phase.png", "mains_mdev.png"])
+
+    def test_index_lists_all_mains_plots(self):
+        history = hc.MainsHistory()
+        res = hc.run_once(self.cfg, self.end, log=lambda m: None, mains_history=history)
+        names = ["mains.png", "mains_phase.png", "mains_mdev.png"]
+        self.assertEqual([os.path.basename(r["path"]) for r in res], names)
         with open(os.path.join(self.out, "index.html"), encoding="utf-8") as f:
             page = f.read()
-        self.assertIn('src="mains.png', page)
+        for r, name in zip(res, names):
+            self.assertIn(f'src="{name}?t={int(self.end.timestamp)}"', page)
+            self.assertEqual(mpimg.imread(r["path"]).shape[:2], (r["height"], hc.WIDTH_PX))
         self.assertIn(f'height="{hc.MAINS_HEIGHT_PX}"', page)
+        with patch.object(history, "load") as load:
+            self.assertEqual(history.plots(self.cfg, self.end + 600, lambda m: None), res[1:])
+            load.assert_not_called()
+
+
+class ModifiedAllan(unittest.TestCase):
+    def test_matches_direct_overlapping_phase_formula(self):
+        rng = np.random.default_rng(4453)
+        runs = [rng.normal(size=n) * 1e-4 for n in (40, 66, 84)]
+        y = np.concatenate([runs[0], [np.nan], runs[1], [np.nan] * 5, runs[2]])
+        rows = hc.modified_allan(y)
+        self.assertEqual([tau for tau, _, _ in rows], [60 * (2**n) for n in range(5)])
+        for tau, value, n in rows:
+            m = tau // 60
+            terms = []
+            for run in runs:
+                x = np.r_[0.0, np.cumsum(run * 60)]
+                for j in range(len(x) - 3 * m + 1):
+                    terms.append(sum(x[k + 2*m] - 2 * x[k + m] + x[k] for k in range(j, j + m)) / (m * tau))
+            self.assertEqual(n, len(terms))
+            self.assertAlmostEqual(value, np.sqrt(np.mean(np.square(terms)) / 2.0), places=14)
+
+    def test_short_runs_cannot_be_combined_into_long_terms(self):
+        y = np.tile([0.0, 1e-4, 2e-4, 1e-4, np.nan], 12)
+        self.assertEqual([tau for tau, _, _ in hc.modified_allan(y)], [60])
+        self.assertEqual(hc.modified_allan(y[:5]), [])
+        self.assertTrue(all(v == 0.0 for _, v, _ in hc.modified_allan(np.zeros(128))))
 
 
 if __name__ == "__main__":
