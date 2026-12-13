@@ -6,6 +6,12 @@ sdkconfig.old
 
 # Per-station factory defaults (template: main/site_defaults.example.h)
 main/site_defaults.h
+
+# Raw phone photos carry GPS coordinates in their metadata. Publish only
+# stripped, renamed copies (station-*.jpg and the like).
+doc/images/PXL_*
+doc/images/IMG_*
+doc/images/*.MP.jpg
 # NOTE: Usually we KEEP 'sdkconfig' so the project builds with your settings.
 # If you want a fresh config every time, uncomment the line below:
 # sdkconfig

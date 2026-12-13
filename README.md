@@ -26,6 +26,10 @@
 ## Table of Contents
 
 - [Introduction](#introduction)
+- [The Station](#the-station)
+  - [On the Station's Own Page](#on-the-stations-own-page)
+  - [On the Gateway](#on-the-gateway)
+  - [Geophone Enclosure (3D)](#geophone-enclosure-3d)
 - [Project Status](#project-status)
 - [Features](#features)
 - [Hardware](#hardware)
@@ -65,6 +69,49 @@ A home seismic station built around Larry Cochrane's Webtronics 3-channel seismi
 The original plan used an AD7177. Its channels share one converter behind a mux, so they're never sampled at the same instant. esp32seismo replaces it with a TI **ADS131M02** on a MikroE ADC 15 Click: one modulator per channel, both clocked together. An **ESP32-C5-DevKitC-1-N8R8** on **ESP-IDF v6.1** reads it, filters it down to 100 SPS, timestamps every sample in UTC and serves a tuning page over WiFi. The **Waveshare ESP32-C5-WIFI6-KIT** runs on the same carrier once its R39 is removed (a 0 Ω link from GPIO6, the SPI clock, to its battery-sense circuit), and the station runs on it now.
 
 The infrastructure (WiFi on 2.4 and 5 GHz, captive portal, OTA with rollback, USB console, event log) comes from the esp32nixie project. The signal chain and the input network follow Larry's PSN-ADC24 digitizer.
+
+## The Station
+
+| | |
+|---|---|
+| ![The assembled station on the bench: enclosure, geophone housing and cables](doc/images/station-overview.jpg) | ![Inside the enclosure](doc/images/station-enclosure.jpg) |
+| The assembled station before installation: the enclosure, the geophone housing (front left) and its cable | Inside: the carrier with the ESP32-C5 and the ADC 15 Click (top left), the mains zero-cross comparator and transformer, the DIN-rail supply, and Larry's EQAMP (bottom) |
+| ![8.192 MHz ADC clock on the scope](doc/images/adc-clock-8192khz.jpg) | ![60 Hz mains zero-cross on the scope](doc/images/mains-zero-cross-60hz.jpg) |
+| The 8.192 MHz ADC clock at CLKIN. The station measures it against the GPS PPS to a few parts per billion | The mains zero-cross output into GPIO3, 60 Hz, that drives the mains frequency and mains clock |
+
+### On the Station's Own Page
+
+Everything below is served by the ESP32 itself, with nothing else on the network. Screenshots from 2026-12-13, sensors indoors on the bench.
+
+![Live drum and channel readouts](doc/images/web-drum.png)
+
+The live drum: the last 60 seconds of both geophones at 100 SPS, Z (vertical, blue) and H (horizontal, red). This window caught a vehicle passing about 20 m away: a short, sharp burst on Z and longer ringing on H. Each lane scales to its own peak, so compare amplitudes with the readouts underneath, not by eye. The status line says what the samples rest on: ADC running at 100.00 SPS output, timestamps from the GPS PPS (NTP only names the second), the ADC's 8.192 MHz clock measured at +2.88 ppm against GPS, and no faults. Per channel the readouts walk the chain back to the ground: counts, µV at the ADC pin, mV at the amplifier output, and ground velocity in µm/s from the measured amplifier gain and the geophone sensitivity.
+
+![Mains frequency panel](doc/images/web-mains.png)
+
+The mains panel compares two clocks at the same reference edge. The reference is the station's system clock, disciplined to the GPS PPS. The clock under test counts 60 mains cycles as one second, from the TLV3501 zero crossings. The upper chart is the grid frequency over the last 10 minutes in mHz from 60 Hz (here within ±25 mHz), estimated from the phase of the zero crossings once a second and cross-checked against a 60 s pulse count. The lower chart is the mains clock's drift against GPS since the anchor: the grid ran 597 ms ahead after 2 hours. Grid operators correct this time error over the day, so it wanders back and forth rather than growing without limit.
+
+![Noise spectrum](doc/images/web-spectrum.png)
+
+The noise spectrum under "Noise diagnostics": a Welch power spectral density of the last few minutes, skipping any segment with a flagged sample. Its shape is the instrument: the 4.5 Hz geophones roll off below their corner, the EQAMP's 8-pole low-pass cuts in above 10 Hz, so ground motion shows as the hump from about 4 to 10 Hz. Past 20 Hz the curves flatten into the electronics floor. Indoors the hump is mostly the house itself.
+
+### On the Gateway
+
+The gateway (a small Debian box, see [`gateway/`](gateway/README.md)) turns the station's stream into miniSEED, keeps the archive and serves SeedLink. It also draws a helicorder page on the LAN, updated every few minutes, with the last 24 hours of both channels and the mains charts below.
+
+![Mains phase over 13 days](doc/images/gw-mains-phase.png)
+
+Mains phase: the mains clock minus the GPS reference, one point per complete minute, over about 13 days. This is the grid's time error as a clock would see it: it drifts a second or two either way and gets pulled back by the operator's time-error correction. The long slide near day 5 sits in the older cycle-count records, which the chart itself flags as possibly drifting; gaps are restarts and bench work.
+
+![Mains frequency stability](doc/images/gw-mains-mdev.png)
+
+Mains frequency stability, as modified Allan deviation against averaging time. At one minute the grid frequency wanders by about 1.5 parts in 10⁴; averaging longer helps until about two hours (about 6 parts in 10⁵), and past that the curve turns up again as the slow time-error corrections take over. The table on the right lists each point and how many overlapping terms it rests on.
+
+The 24-hour helicorders for EHZ and EH1 will join these once a clean day has been recorded.
+
+### Geophone Enclosure (3D)
+
+The 3D model of the geophone enclosure part is in [`doc/3D/vseismo3d.step`](doc/3D/vseismo3d.step): STEP AP242, one solid body, dimensions in millimetres, exported from Onshape. It opens in FreeCAD, Fusion, Onshape and most other CAD tools. Shared under the same licence as the rest of the repository.
 
 ## Project Status
 
@@ -405,6 +452,8 @@ A new board, a factory reset or an erased flash starts from generic defaults: no
 | `main/io_map.h` | Pins, priorities, constants |
 | `main/www/` | Tuning page and portal page |
 | `doc/API.md` | HTTP API contract |
+| `doc/images/` | Station photos and scope shots (metadata stripped) |
+| `doc/3D/` | 3D model of the geophone enclosure part (STEP) |
 | `gateway/` | Gateway: bridge from `/api/wave` to miniSEED, ringserver, SDS archive, SeedLink (Docker Compose) |
 | `examples/` | Other setups: the gateway on a QNAP NAS in relay mode, and the public relay on an OpenBSD VPS |
 | `tools/stationxml/` | StationXML generator: full response from geophone to counts, read from the station's settings, per-channel sensor values and polarity (ObsPy, Docker) |
