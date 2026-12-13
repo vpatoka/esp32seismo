@@ -169,7 +169,7 @@ progress{width:220px;height:10px}
     <div class="mains-clock"><span class="mains-role">Under test</span>
       <label for="grid-clock" class="mains-clock-label">Mains clock, 60 cycles a second</label>
       <output id="grid-clock" aria-live="off">Waiting for station</output>
-      <span class="mains-note" id="grid-note">Counted from TLV3501 zero crossings.</span></div>
+      <span class="mains-note" id="grid-note">Derived from TLV3501 zero crossings.</span></div>
     <div class="mains-clock" id="rtc-clock-box" hidden><span class="mains-role">Holdover</span>
       <label for="rtc-clock" class="mains-clock-label">DS3231 clock</label>
       <output id="rtc-clock" aria-live="off"></output></div>
@@ -177,13 +177,13 @@ progress{width:220px;height:10px}
   <dl class="mains-diff">
     <div id="grid-offset-box" hidden><dt><label for="grid-offset">Mains minus system clock</label></dt>
       <dd><output id="grid-offset" class="offset idle" aria-live="off"></output><span class="mains-note" id="grid-offset-note"></span></dd></div>
-    <div id="grid-count-box" hidden><dt><label for="grid-count">TLV3501 pulse count</label></dt>
+    <div id="grid-count-box" hidden><dt><label for="grid-count">Latest TLV3501 pulse count</label></dt>
       <dd><output id="grid-count" aria-live="off"></output></dd></div>
   </dl>
   <div class="mains"><canvas id="mains" role="img" aria-label="Signed frequency deviation from 60 Hz over the last ten minutes"></canvas></div>
   <p class="cap tight" id="mainscap">0 mHz = 60.000 Hz. Waiting for station readings.</p>
   <div class="mains te"><canvas id="mains-te" role="img" aria-label="Mains clock minus system clock in milliseconds over the last ten minutes"></canvas></div>
-  <p class="cap" id="tecap">Mains minus system clock, in whole cycles of 16.7 ms. Appears once the mains clock has a UTC anchor.</p>
+  <p class="cap" id="tecap">Mains clock drift since the UTC anchor. Appears once the mains clock has a UTC anchor.</p>
 </section>
 
 <details id="p-noise">
@@ -633,9 +633,9 @@ function mainsPush(s,online){
   mainsPoints.push({t:t,v:v});mainsTePoints.push({t:t,v:te});
   trimWindow(mainsPoints,t);trimWindow(mainsTePoints,t);
 
-  /* Both clocks are shown at the same instant: the reference edge the mains
-     clock was read at. clock_utc_ms - time_error_ms is the system clock there;
-     under PPS that edge is a whole UTC second. Otherwise the reply's own time. */
+  /* With PCNT, both clocks describe the latest fitted reference edge.
+     clock_utc_ms - time_error_ms recovers its UTC label, a whole second under PPS.
+     Without a clock comparison, show current station UTC instead. */
   var tq=s?timeQ(s):'none',tag=TQ_TAG[tq]||TQ_TAG.none,edge=null;
   if(clk!=null&&te!=null){edge=clk-te;if(tq==='pps')edge=Math.round(edge/1000)*1000;}
   var edgeName=ref==='gps'?'GPS PPS edge':ref==='rtc'?'SQW edge':'reference edge';
@@ -643,13 +643,14 @@ function mainsPush(s,online){
   $('sys-tq').className='tag '+(online?tag[1]:'');
   $('sys-clock').textContent=!online?'Unavailable':!s.time.valid?'Not set':
     edge!=null?utcMsStr(edge)+' UTC':utcStr(s.utc_ms,true)+' UTC';
-  $('sys-note').textContent=!online?'':(edge!=null?'At the last '+edgeName+'. ':s.time.valid?'Now. ':'')+tag[2]+'.';
+  $('sys-note').textContent=!online?'':(edge!=null?'At the latest '+(pcnt?'fitted ':'')+edgeName+'. ':s.time.valid?'Now. ':'')+tag[2]+'.';
 
   $('grid-clock').textContent=clk!=null?utcMsStr(edge!=null?edge+te:clk)+' UTC':
     !online?'Unavailable':!enabled?'Mains input off':pcnt?
-      (!pcnt.gate_valid?'No valid reference window':(pcnt.avg_gates||0)<(pcnt.avg_target||60)?'Waiting for a valid count run':'Waiting for a UTC anchor'):
+      (!pcnt.gate_valid?'No valid reference window':'Waiting for a fitted mains clock'):
       !present?'No zero-cross signal':'Waiting for a valid run';
-  $('grid-note').textContent='Counted from TLV3501 zero crossings'+(edge!=null?', same edge.':'.');
+  $('grid-note').textContent=(pcnt?'Estimated from the phase of TLV3501 zero crossings':'Derived from TLV3501 zero crossings')+
+    (edge!=null?', same edge.':'.');
 
   $('rtc-clock-box').hidden=!(r&&r.enabled);
   if(r&&r.enabled)$('rtc-clock').textContent=Number.isFinite(r.utc_s)?utcStr(r.utc_s*1000,true)+' UTC':'No valid RTC reading';
@@ -659,20 +660,20 @@ function mainsPush(s,online){
   off.textContent=te!=null?signed(te,1)+' ms':present?'Waiting for a UTC anchor':'Unavailable';
   off.className='offset '+(a==null?'idle':a>=TE_BAD_MS?'bad':a>=TE_WARN_MS?'warn':'ok');
   var cyc=te!=null?Math.round(te/MAINS_CYCLE_MS):0,ac=Math.abs(cyc);
-  $('grid-offset-note').textContent=te==null?'':(cyc?ac+(ac===1?' cycle ':' cycles ')+(cyc>0?'ahead':'behind'):'in step')+
+  $('grid-offset-note').textContent=te==null?'':(cyc?'About '+ac+(ac===1?' nominal cycle ':' nominal cycles ')+(cyc>0?'ahead':'behind'):'Within half a nominal cycle')+
     (m.anchor_age_s>=0?', anchored '+dur(m.anchor_age_s)+' ago':'');
 
   $('grid-count-box').hidden=!pcnt;
   if(pcnt){
     var refName=ref==='rtc'?'SQW':ref==='gps'?'GPS PPS':'reference';
-    $('grid-count').textContent=pcnt.gate_valid?(pcnt.accepted_pulses!=null?pcnt.accepted_pulses:pcnt.filtered_pulses)+' pulses in the last '+refName+' second':
-      'Waiting for a valid '+refName+' second';
+    var accepted=pcnt.accepted_pulses!=null,count=accepted?pcnt.accepted_pulses:pcnt.filtered_pulses;
+    $('grid-count').textContent=pcnt.gate_valid&&count!=null?count+(accepted?' accepted':' filtered')+' in the latest '+refName+' gate':
+      'Waiting for a valid '+refName+' gate';
   }
 
-  var tc='Mains minus system clock, in whole cycles of 16.7 ms. ',f0=null,fl=null;
+  var tc=(pcnt?'Phase-derived drift since the UTC anchor. ':'Mains clock drift since the UTC anchor. '),f0=null,fl=null;
   for(var q of mainsTePoints)if(q.v!=null){if(!f0)f0=q;fl=q;}
-  if(f0&&fl!==f0)tc+='Change over the last '+dur(Math.round((fl.t-f0.t)/1000))+': '+signed(fl.v-f0.v,1)+
-    ' ms. A steady climb means extra counts, a steady fall lost ones.';
+  if(f0&&fl!==f0)tc+='Change over the last '+dur(Math.round((fl.t-f0.t)/1000))+': '+signed(fl.v-f0.v,1)+' ms.';
   else tc+=te!=null?'The trend appears after a few readings.':'Appears once the mains clock has a UTC anchor.';
   $('tecap').textContent=tc;
 
@@ -680,9 +681,9 @@ function mainsPush(s,online){
   if(pcnt){
     var avg=deviation(m.freq_avg_60s),plo=deviation(m.freq_min_60s),phi=deviation(m.freq_max_60s),cnt=deviation(pcnt.count_freq_hz);
     if(v!=null){
-      cap+='Now '+signed(v,1)+' mHz (1 s edge fit)';
+      cap+='Now '+signed(v,1)+' mHz (1 s phase estimate)';
       if(avg!=null)cap+=' · 60 s mean '+signed(avg,1)+', range '+signed(plo,1)+' to '+signed(phi,1)+' mHz';
-      if(cnt!=null)cap+=' · count '+signed(cnt,1)+' mHz';
+      if(cnt!=null)cap+=' · 60 s pulse-count cross-check '+signed(cnt,1)+' mHz';
       cap+=m.corrected?' · Reference-corrected':' · Uncorrected ESP32 timer';
     }else if(!present)cap+='No zero-cross signal.';
     else cap+='Waiting for a 1 s edge fit.';
