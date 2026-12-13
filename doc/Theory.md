@@ -19,7 +19,7 @@ H 4.5Hz ─┴─ Webtronics EQAMP ─────────── 47 nF C0G �
             0.05 Hz HP
 ```
 
-- Geophones: 4.5 Hz moving-coil elements, velocity output above the natural frequency. On this station a vintage Lipe Resistance Products element (vertical, about 380 Ω) and an LGT-4.5H (horizontal). Sensitivity and damping are measured per element and set as `chN_sens`.
+- Geophones: 4.5 Hz moving-coil elements, velocity output above the natural frequency. On this station a vintage Lipe Resistance Products element (vertical, about 380 Ω) and an LGT-4.5H (horizontal). Sensitivity and damping are measured per element and set as `chN_sens`. A release test on the station (2026-12-13) gave 4.55 Hz with damping 0.54 for the vertical and 4.65 Hz with 0.56 for the horizontal, as loaded by the amplifier input ([`Tuning.md`](Tuning.md#geophone-natural-frequency-and-damping-release-test)).
 - Amplifier: LT1007 input stage, LF411 gain trim, an LF444 8-pole low-pass (the 10 Hz build, -3 dB near 8.7 Hz; the schematics also show an 18 Hz build with a TL074), a 1-pole high-pass, and an NE5534 output driver, ±10 V full swing. At gain ×1000 the analog chain reaches about 105 to 110 dB of dynamic range, which sets the bar for the converter.
 - Divider: 9.1 kΩ over 1.0 kΩ, 0.1 %, gain 0.0990. ±10 V becomes ±0.99 V, and a ±12 V rail clip still stays inside the ±1.2 V converter full scale at PGA 1.
 - RC: 47 nF C0G across the 1.0 kΩ leg. The source resistance is the parallel combination, 901 Ω, so the pole is at

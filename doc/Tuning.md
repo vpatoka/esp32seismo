@@ -203,6 +203,46 @@ Start at 1000. After the noise survey at the site, raise it only if the quiet-ni
 
 Keep `chN_pga` at 1. Any PGA gain makes the ADC clip before the amplifier does: PGA 2 caps the amplifier output at about 6 V.
 
+## Geophone natural frequency and damping: release test
+
+Measures each geophone's natural frequency and damping as wired on the EQAMP, with the geophone left connected and untouched, while the station keeps recording. StationXML needs both (the `sensor` block in [`tools/stationxml`](../tools/stationxml/README.md)).
+
+### What you need
+
+- A 1.5 V cell and a 1 MΩ resistor (brown, black, green). Check the resistor with a DMM: 1 mΩ or no resistor would put the full cell across the coil and slam the mass onto its stop.
+- A lead with a crocodile clip, and a DMM probe.
+
+### Doing it
+
+1. Wire one series chain: crocodile clip, cell, 1 MΩ, probe tip. Wrap the resistor's free leg around the probe tip so the resistor sits at the tip; the wire behind it then sits behind 1 MΩ and picks up no hum.
+2. Clip the crocodile to the channel's input GND terminal on the EQAMP.
+3. Press the tip on the channel's signal terminal, hold it steady for about 5 s (wrist braced), then lift it in one motion. Lifting is the measurement.
+4. Wait about 10 s, repeat: 5 presses per channel. Note the UTC time.
+5. Pick a quiet time: no HVAC or pumps, nobody walking near the geophones. Cell polarity doesn't matter, keep it the same for all presses.
+
+Through 1 MΩ the cell is a 1.5 µA current source. It moves the mass a few micrometres without loading the coil, so the damping seen is the damping in normal use (coil, damping shunt and the EQAMP's 10k). Nothing can be damaged: even a slip onto the wrong terminal is harmless at 1.5 µA.
+
+### Reading it
+
+Each make and each break is a current step into the geophone terminals. The voltage there is
+
+`V(s) / I = R_dc + K · s / (s² + 2hω0 · s + ω0²)`
+
+with `R_dc` the coil, shunt and 10k in parallel, h the total damping as wired, and `K = S² / m` (S the loaded sensitivity, m the moving mass). The station records that voltage after the EQAMP filter, so fit the model through the filter: for the 10 Hz build, two RC poles at 9.82 Hz, Sallen-Key stages at 9.91 Hz (Q 0.56), 10.36 Hz (Q 0.81) and 10.22 Hz (Q 2.25), and the high-pass (the `amplifier` block in `site.example.yaml` holds the same values). Convert counts to input volts with `chN_div` and `chN_amp`, take 0.6 s before to 2 s after each edge, search f0, h and the edge time on a grid, and solve the two amplitudes and a baseline by linear least squares. A good edge fits within about 1 %. With a damping near 0.5 the ringing is gone in a few tenths of a second, so reading peaks by eye doesn't work; the fit does.
+
+- Releases are the cleaner edges: a press bounces, a lift doesn't. A horizontal geophone also records floor tilt as the person holding the probe shifts weight, so expect more scatter on H than on Z.
+- The electrical step gives `R_dc`. With a known coil (datasheet) on one channel it gives the current, which checks that channel's `chN_amp` independently, and then the other geophone's terminal resistance, which tells you the value of any damping shunt without opening anything.
+- Sensitivity comes out only as `S² / m`. With the moving mass from a datasheet that gives S; without it, use a comparison with a reference station.
+
+### Results on this station (2026-12-13)
+
+| | Z, vintage Lipe 4.5 Hz element | H, LGT-4.5H |
+|---|---|---|
+| Natural frequency | 4.55 Hz (four edges, ± 0.05 Hz) | 4.65 Hz (median of the release edges, spread 4.05 to 5.15) |
+| Damping as wired | 0.54 | 0.56 (spread 0.56 to 0.68) |
+| Terminals ∥ 10k | 320 Ω, so a damping shunt of about 2.5 kΩ across a 380 Ω coil | 361 Ω from the datasheet coil, giving 1.50 µA: exactly 1.5 V / 1 MΩ |
+| Sensitivity, loaded | about 22 V/(m/s) if the moving mass is 11.3 g, scaling with √mass; settled by an event comparison | 27 to 31 V/(m/s) with the datasheet mass, against 27.7 from the datasheet |
+
 ## When to recheck
 
 - Any touch of a trimmer: new gain measurement, new `chN_amp`, new StationXML (change `site.start`, keep the old file)

@@ -42,8 +42,9 @@ channels:
 #    adc_channel: 0
 #    azimuth: 0
 #    dip: -90
-#    polarity: reversed
-#    sensor: {description: "Lipe 4.5 Hz vertical element", natural_hz: 4.5, damping: 0.6, measured: false}
+#    polarity: normal     # reversed only if a test says so
+#    sensor: {description: "Lipe 4.5 Hz vertical element", natural_hz: 4.55, damping: 0.54, measured: true}
+#  (values from a release test, doc/Tuning.md; leave measured: false for datasheet figures)
 
 # Frequency the stage gains and the overall sensitivity are quoted at. Keep
 # it inside the passband: with the 10 Hz EQAMP build and a 4.5 Hz geophone

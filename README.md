@@ -118,8 +118,8 @@ The 3D model of the geophone enclosure part is in [`doc/3D/vseismo3d.step`](doc/
 | Phase | Content | State |
 |---|---|---|
 | 1 | ADS131M02 driver, acquisition, FIR decimation, timing, tuning page, portal, OTA, console | running on the assembled station: 1000 SPS in, 100 SPS out, 0 CRC errors |
-| 1b | Timing: 1 Hz rate fit, slewed SNTP clock, DS3231 discipline, MCPWM edge capture, PSRAM ring | running with the DS3231 SQW as the reference and MCPWM capture; the GPS PPS path (sample-count timestamps) waits for the GPS module |
-| Bench | Pins, ADC ID and clock, CRC, shorted-input floor, offset trim, test levels, [timing checks](#bench-checks-for-timing) | done: pins, ADC, CRC, shorted-input floor, offset trim, test levels, MCPWM capture. Open: EQAMP gain tuning, geophone natural frequency, damping and sensitivity, the remaining timing checks |
+| 1b | Timing: 1 Hz rate fit, slewed SNTP clock, DS3231 discipline, MCPWM edge capture, PSRAM ring | running with GPS PPS as the reference (sample-count timestamps) and MCPWM capture; the DS3231 SQW reference stays selectable (`ref=rtc`) |
+| Bench | Pins, ADC ID and clock, CRC, shorted-input floor, offset trim, test levels, [timing checks](#bench-checks-for-timing) | done: pins, ADC, CRC, shorted-input floor, offset trim, test levels, MCPWM capture, EQAMP gain and filter on both channels ([generator](doc/Tuning.md)), geophone natural frequency and damping ([release test](doc/Tuning.md#geophone-natural-frequency-and-damping-release-test)). Open: the vertical geophone's sensitivity (comparison with a reference station on a regional event), the remaining timing checks |
 | 2 | Gateway: `/api/wave` into miniSEED, SDS archive and SeedLink on a small Debian box ([`gateway/`](gateway/README.md)), with helicorder images on the LAN; relay variants in [`examples/`](examples/README.md) | running: records into the SDS archive, catch-up after outages verified; helicorder ready to deploy |
 | Mains | 60 Hz on GPIO3: PCNT counting with a 14 ms lockout, frequency from edge timing, mains clock | running on the station |
 | 3 | Minimum-phase FIR, GPS NMEA if needed, channel phase match, enclosure | |

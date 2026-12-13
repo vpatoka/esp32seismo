@@ -49,14 +49,14 @@ The output is validated against the FDSN StationXML schema before it is written.
 
 ## Per-channel sensor and polarity
 
-The shared `sensor` block covers both channels unless a channel has its own. Z and H here are different elements (a Lipe on Z, an LGT-4.5H on H), so once their natural frequency and damping are measured, give each channel its values:
+The shared `sensor` block covers both channels unless a channel has its own. Z and H here are different elements (a Lipe on Z, an LGT-4.5H on H), so each channel gets its own values. These are this station's, measured by the release test in [`doc/Tuning.md`](../../doc/Tuning.md#geophone-natural-frequency-and-damping-release-test):
 
 ```yaml
 channels:
-  - {code: EHZ, adc_channel: 0, azimuth: 0, dip: -90, polarity: reversed,
-     sensor: {description: "Lipe 4.5 Hz vertical", natural_hz: 4.5, damping: 0.6, measured: false}}
+  - {code: EHZ, adc_channel: 0, azimuth: 0, dip: -90,
+     sensor: {description: "Lipe 4.5 Hz vertical", natural_hz: 4.55, damping: 0.54, measured: true}}
   - {code: EH1, adc_channel: 1, azimuth: null, dip: 0,
-     sensor: {description: "LGT-4.5H", natural_hz: 4.5, damping: 0.6, measured: false}}
+     sensor: {description: "LGT-4.5H", natural_hz: 4.65, damping: 0.56, measured: true}}
 ```
 
 - A channel's `sensor` values override the shared ones; anything it leaves out comes from the shared block.
