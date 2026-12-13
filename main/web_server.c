@@ -47,6 +47,43 @@
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 
+/* Per-station factory defaults, used only when NVS holds no usable settings.
+ * main/site_defaults.h is git-ignored; see site_defaults.example.h. Any macro
+ * it leaves out keeps the generic default below. */
+#if __has_include("site_defaults.h")
+#include "site_defaults.h"
+#define SITE_DEFAULTS_BUILT_IN 1
+#else
+#define SITE_DEFAULTS_BUILT_IN 0
+#endif
+#ifndef SITE_REF
+#define SITE_REF            TB_REF_NONE
+#endif
+#ifndef SITE_CAPTURE
+#define SITE_CAPTURE        ACQ_CAPTURE_ISR     /* mcpwm once proven on the bench */
+#endif
+#ifndef SITE_MAINS
+#define SITE_MAINS          0
+#endif
+#ifndef SITE_CH0_OCAL
+#define SITE_CH0_OCAL       0
+#endif
+#ifndef SITE_CH1_OCAL
+#define SITE_CH1_OCAL       0
+#endif
+#ifndef SITE_CH0_AMP
+#define SITE_CH0_AMP        0.0f                /* set it: the EQAMP trim pot decides */
+#endif
+#ifndef SITE_CH1_AMP
+#define SITE_CH1_AMP        0.0f
+#endif
+#ifndef SITE_CH0_SENS
+#define SITE_CH0_SENS       0.0f                /* set it from the geophone datasheet */
+#endif
+#ifndef SITE_CH1_SENS
+#define SITE_CH1_SENS       0.0f
+#endif
+
 static const char *TAG = "WEB";
 
 seismo_config_t g_config;
@@ -123,22 +160,41 @@ void config_set_defaults(void)
     g_config.osr              = 4096;        /* 1000 SPS at 8.192 MHz */
     g_config.decim            = 10;          /* 100 SPS out */
     g_config.taps             = 0;           /* automatic: 201 */
-    g_config.ref              = TB_REF_NONE;
+    g_config.ref              = SITE_REF;
     g_config.ref_rising       = 1;
     g_config.rtc              = 0;
-    g_config.capture          = ACQ_CAPTURE_ISR;   /* mcpwm once proven on the bench */
+    g_config.capture          = SITE_CAPTURE;
     g_config.wifi_band        = 0;           /* auto */
     static const char *const names[ACQ_NCH] = { "Z", "H" };
+    static const int32_t ocal[ACQ_NCH] = { SITE_CH0_OCAL, SITE_CH1_OCAL };
+    static const float amp[ACQ_NCH]    = { SITE_CH0_AMP, SITE_CH1_AMP };
+    static const float sens[ACQ_NCH]   = { SITE_CH0_SENS, SITE_CH1_SENS };
     for (int c = 0; c < ACQ_NCH; c++) {
         seismo_ch_cfg_t *ch = &g_config.ch[c];
         strcpy(ch->name, names[c]);
         ch->pga      = 1;
         ch->phase    = 0;
         ch->gcal     = 1.0f;
-        ch->ocal     = 0;
+        ch->ocal     = ocal[c];
         ch->divider  = 1.0f / 10.1f;   /* 9.1k over 1.0k */
-        ch->amp_gain = 0;              /* set it: the EQAMP trim pot decides */
-        ch->sens     = 0;              /* set it from the geophone datasheet */
+        ch->amp_gain = amp[c];
+        ch->sens     = sens[c];
+    }
+}
+
+/* One boot line when the build carries site defaults, so a board flashed
+ * with another station's build is easy to spot. */
+static void log_site_defaults(bool from_nvs)
+{
+    if (!SITE_DEFAULTS_BUILT_IN) return;
+    if (from_nvs) {
+        ESP_LOGI(TAG, "Site defaults built in, not used: settings come from NVS");
+    } else {
+        ESP_LOGW(TAG, "No stored settings: using the site defaults built into this firmware "
+                      "(ocal %ld/%ld, amp %.1f/%.1f, sens %.2f/%.2f)",
+                 (long)SITE_CH0_OCAL, (long)SITE_CH1_OCAL,
+                 (double)SITE_CH0_AMP, (double)SITE_CH1_AMP,
+                 (double)SITE_CH0_SENS, (double)SITE_CH1_SENS);
     }
 }
 
@@ -179,11 +235,14 @@ esp_err_t config_load(void)
 {
     if (!s_cfg_mutex) s_cfg_mutex = xSemaphoreCreateMutexStatic(&s_cfg_mutex_buf);
     config_set_defaults();
+    s_mains_stored = SITE_MAINS;   /* until a stored "mains" key says otherwise */
+    bool from_nvs = false;
 
     nvs_handle_t nvs;
     esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs);
     if (err != ESP_OK) {
         ESP_LOGI(TAG, "No stored config, using defaults");
+        log_site_defaults(false);
         return ESP_OK;
     }
     size_t size = 0;
@@ -196,9 +255,11 @@ esp_err_t config_load(void)
                                    : ESP_ERR_NVS_INVALID_LENGTH;
         if (err == ESP_OK && blob.version == SEISMO_CONFIG_VERSION && size == sizeof(blob)) {
             g_config = blob;
+            from_nvs = true;
         } else if (err == ESP_OK && blob.version < SEISMO_CONFIG_VERSION) {
             memcpy(&g_config, &blob, rd);
             g_config.version = SEISMO_CONFIG_VERSION;
+            from_nvs = true;
             /* Fields added since: an older blob may carry struct padding there. */
             if (blob.version < 2) g_config.capture = ACQ_CAPTURE_ISR;
             if (blob.version < 4) g_config.wifi_band = 0;
@@ -218,6 +279,7 @@ esp_err_t config_load(void)
     status_led_set_mode(s_led_stored);
     nvs_close(nvs);
     config_sanitize();
+    log_site_defaults(from_nvs);
     ESP_LOGI(TAG, "Config loaded: host=%s clk=%s osr=%u decim=%u ref=%s wifi=%s",
              g_config.hostname, s_clk_names[g_config.clk_src], g_config.osr, g_config.decim,
              timebase_ref_name((tb_ref_t)g_config.ref),

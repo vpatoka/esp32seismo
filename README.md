@@ -51,6 +51,7 @@
 - [Building and Flashing](#building-and-flashing)
 - [Over-the-Air Updates](#over-the-air-updates)
 - [Configuration](#configuration)
+  - [Site Defaults](#site-defaults)
 - [Repository Layout](#repository-layout)
 - [Roadmap](#roadmap)
 - [License and Author](#license-and-author)
@@ -378,6 +379,15 @@ curl --data-binary @vseismo.cfg http://vseismo/api/config/import
 | Station | `station`, `network` |
 | Network | `hostname`, `port`, `login`, `user`, `pass`, `wifi_band` (`auto`, `2g`, `5g`) |
 
+### Site Defaults
+
+A new board, a factory reset or an erased flash starts from generic defaults: no reference, `isr` capture, mains off, and zero offset trim, gain and sensitivity. To have a station come back with its own calibration instead, copy `main/site_defaults.example.h` to `main/site_defaults.h` (git-ignored), fill in the values and rebuild with `idf.py fullclean build`.
+
+- Covered: `ref`, `capture`, `mains`, and per channel `chN_ocal`, `chN_amp`, `chN_sens`. A macro left out keeps the generic default.
+- Used only when NVS holds no usable settings. Stored settings always win, so the same build on a configured station changes nothing.
+- The values describe one station's ADC, amplifier and geophones. The boot log says when they're in use, so another board flashed with the build shows it.
+- No WiFi credentials or passwords: join WiFi through the portal after a wipe. Keeping an exported settings file is still the full backup.
+
 ## Repository Layout
 
 | Path | Role |
@@ -389,6 +399,7 @@ curl --data-binary @vseismo.cfg http://vseismo/api/config/import
 | `main/mains.c` | Optional mains zero-cross on GPIO3: edge capture, storm breaker, 60 Hz period fit, grid time error |
 | `main/mains_pcnt_diag.c` | Replaces `mains.c` with `-D VSEISMO_MAINS_PCNT_DIAG=ON` (and `sdkconfig.pcnt_diag`): PCNT pulse counts gated by the 1 Hz reference, 14 ms lockout, storm guard, 1 s edge-timing fit, count cross-check, mains clock |
 | `main/web_server.c` | Config, HTTP API, OTA writer, captive portal routes |
+| `main/site_defaults.example.h` | Template for per-station factory defaults (`main/site_defaults.h`, git-ignored) |
 | `main/console.c` | USB console |
 | `main/captive_dns.c`, `event_log.c`, `ds323x.c` | Shared with esp32nixie |
 | `main/io_map.h` | Pins, priorities, constants |

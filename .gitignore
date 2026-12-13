@@ -3,6 +3,9 @@
 # -----------------------------
 build/
 sdkconfig.old
+
+# Per-station factory defaults (template: main/site_defaults.example.h)
+main/site_defaults.h
 # NOTE: Usually we KEEP 'sdkconfig' so the project builds with your settings.
 # If you want a fresh config every time, uncomment the line below:
 # sdkconfig
