@@ -79,6 +79,8 @@ The infrastructure (WiFi on 2.4 and 5 GHz, captive portal, OTA with rollback, US
 | ![8.192 MHz ADC clock on the scope](doc/images/adc-clock-8192khz.jpg) | ![60 Hz mains zero-cross on the scope](doc/images/mains-zero-cross-60hz.jpg) |
 | The 8.192 MHz ADC clock at CLKIN. The station measures it against the GPS PPS to a few parts per billion | The mains zero-cross output into GPIO3, 60 Hz, that drives the mains frequency and mains clock |
 
+Since 2026-12-20 the geophones are sealed and buried about half a metre down, the horizontal one pointing at true north, on shielded Cat5e. The photos and screenshots on this page are from before that, with the sensors indoors. Below 3 Hz the buried pair is already far quieter than the house floor was; the night-time comparison and the rename of `EH1` to `EHN` come next.
+
 ### On the Station's Own Page
 
 Everything below is served by the ESP32 itself, with nothing else on the network. Screenshots from 2026-12-13, sensors indoors on the bench.
