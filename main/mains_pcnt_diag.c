@@ -18,6 +18,8 @@
  *  interrupt, no counter resets at the gate. A low-priority task anchors
  *  the cycle clock to UTC and services the storm guard; UTC lookups and
  *  fault bookkeeping never run in an ISR.
+ *  When the reference stops, the task goes on fitting against seconds laid
+ *  out on the ESP timer at its last measured rate (holdover, below).
  */
 
 #include "mains.h"
@@ -335,6 +337,121 @@ static struct {
     uint32_t runs;
 } s_diag;
 
+/* ── Reference holdover ──────────────────────────────────────────────────
+ * Without reference edges (GPS fix lost) there would be no windows and a
+ * hole in the record. Instead the task lays the seconds out itself: from the
+ * last good edge on, one every 1e6 + esp_ppm us of the ESP timer, with the
+ * crystal error the rate fit measured last. 1 ppm of crystal drift since
+ * then is 0.06 mHz, and 3.6 ms an hour in the time error.
+ *
+ * UTC is counted on from the last good edge too, not read from the station
+ * clock, whose SNTP corrections would show as phase steps of the grid. The
+ * records' time quality is never better than ntp, so PPS-only statistics
+ * leave them out. If the count and the station clock part by more than
+ * HOLD_UTC_TOL_US, the seconds are laid out again from the station clock:
+ * a new run, a second or two lost.
+ *
+ * Real edges end it once they are a second apart again and, for GPS, the
+ * timebase is back to pps quality. The phase run carries on: its last window
+ * is moved onto the real second grid (track_shift).
+ *
+ * Needs one measured rate since boot, so not after a boot without PPS. All
+ * of it is task only, except s_hold.on, written under s_mux. The counters,
+ * the gate and the count's clock still follow real edges alone. */
+#define HOLD_AFTER_US    2500000    /* no good edge for this long; the edge ring holds 4 s */
+#define HOLD_SETTLE_US     50000    /* let a window's last edge be published first */
+#define HOLD_UTC_TOL_US   250000    /* the label is the nearest second: well under 0.5 s */
+#define HOLD_MAX_PPM       200.0    /* a measured crystal error beyond this is not used */
+#define HOLD_EXIT_PAIRS       60    /* good pairs that end it even without pps quality */
+
+static struct {
+    bool on;
+    int64_t t0_us, utc0_us;                      /* where the count started */
+    int64_t n;                                   /* seconds since then, the next window's start */
+    double step_us;                              /* ESP timer us per reference second */
+    int pairs;                                   /* real edges a second apart, in a row */
+} s_hold;
+static bool s_rate_known;
+static double s_rate_ppm;                        /* last valid esp_ppm */
+static int64_t s_good_us;                        /* last edge that closed a good second */
+static int64_t s_done_us;                        /* mains edges before this are used up */
+
+static bool good_second(int64_t a, int64_t b)
+{
+    return b - a >= GATE_MIN_US && b - a <= GATE_MAX_US;
+}
+
+static int64_t hold_edge(int64_t n)
+{
+    return s_hold.t0_us + llround((double)n * s_hold.step_us);
+}
+
+/* UTC of a real reference edge. Under PPS the edge is a UTC second: take it
+ * whole. The conversion goes through the steered system offset, whose tens
+ * of us of steering noise would otherwise land in the time error. */
+static int64_t edge_utc(int64_t t, bool pps)
+{
+    const int64_t utc = timebase_esp_to_utc_us(t);
+    return utc > 0 && pps ? (utc + 500000) / 1000000 * 1000000 : utc;
+}
+
+/* Move the phase run's last window start by d_us, less than a second. The
+ * crossing it found stays where it is, so nothing is lost or counted twice. */
+static void track_shift(mp_track_t *tr, int64_t d_us)
+{
+    tr->a_us += d_us;
+    tr->u -= (double)d_us / tr->period_us;
+}
+
+static void hold_set(bool on)
+{
+    portENTER_CRITICAL(&s_mux);
+    s_hold.on = on;
+    portEXIT_CRITICAL(&s_mux);
+}
+
+/* No good edge lately: start laying out seconds. Kept out of line, like
+ * hold_exit, so its tb_status_t isn't on the stack under window_pass. */
+static void __attribute__((noinline)) hold_enter(int64_t now)
+{
+    if (!s_rate_known || !s_good_us || now - s_good_us <= HOLD_AFTER_US) return;
+    tb_status_t tb;
+    timebase_get_status(&tb);
+    const int64_t utc = edge_utc(s_good_us, tb.quality == TB_TQ_PPS);
+    if (!utc) return;
+    s_hold.t0_us = s_good_us;
+    s_hold.utc0_us = utc;
+    s_hold.step_us = 1e6 + s_rate_ppm;
+    /* Normally 0. Later only if UTC came late: those mains edges are gone. */
+    const int64_t late = (int64_t)((double)(now - s_good_us) / s_hold.step_us) - 4;
+    s_hold.n = late > 0 ? late : 0;
+    s_hold.pairs = 0;
+    hold_set(true);
+    ESP_LOGW(TAG, "1 Hz reference stopped: seconds from the ESP timer at %+.3f ppm", s_rate_ppm);
+}
+
+/* Back to the real edges, the last one at b, once they can be trusted. */
+static void __attribute__((noinline)) hold_exit(int64_t b, int64_t now)
+{
+    if (!s_hold.pairs || now - b >= GATE_STALE_US) return;
+    tb_status_t tb;
+    timebase_get_status(&tb);
+    if (tb.ref == TB_REF_GPS && tb.quality != TB_TQ_PPS && s_hold.pairs < HOLD_EXIT_PAIRS) return;
+
+    int64_t shift = 0;
+    if (s_track.run) {
+        const double secs = (double)llround((double)(s_track.a_us - b) / s_hold.step_us);
+        shift = b + llround(secs * s_hold.step_us) - s_track.a_us;
+        track_shift(&s_track, shift);
+    }
+    s_pend.valid = false;                        /* its second ended on the old grid */
+    s_done_us = hold_edge(s_hold.n);
+    s_good_us = b;
+    hold_set(false);
+    ESP_LOGI(TAG, "1 Hz reference back after %lld s, %+lld us from the held seconds",
+             (long long)s_hold.n, (long long)shift);
+}
+
 /* Mains clock minus station UTC from the whole-cycle count, at the latest
  * reference edge: the cross-check for the phase time error. False before an
  * anchor. Caller holds nothing; reads under s_mux. */
@@ -389,13 +506,11 @@ static void diag_publish(double slope_hz)
     s_blk = (typeof(s_blk)){ 0 };
 }
 
-static void window_pass(int64_t a, int64_t b, int64_t now)
+/* One second [a, b). held_utc_us: UTC of a when it's a held second, 0 for a
+ * real one. */
+static void window_pass(int64_t a, int64_t b, int64_t held_utc_us, int64_t now)
 {
     const int n = take_window(a, b);
-    if (b - a < GATE_MIN_US || b - a > GATE_MAX_US) {        /* a missed or false reference edge */
-        s_pend.valid = false;
-        return;
-    }
     const double win_us = (double)(b - a);
 
     mp_fit_t fit;
@@ -403,21 +518,25 @@ static void window_pass(int64_t a, int64_t b, int64_t now)
     s_period_us = ok ? fit.period_us : 1e6 / MAINS_NOMINAL_HZ;
     tb_status_t tb;
     timebase_get_status(&tb);
+    const bool held = held_utc_us != 0;
+    const bool pps = !held && tb.quality == TB_TQ_PPS;
+    const tb_tq_t quality = held && tb.quality > TB_TQ_NTP ? TB_TQ_NTP : tb.quality;
+    if (!held && tb.rate_valid && fabs(tb.esp_ppm) < HOLD_MAX_PPM) {
+        s_rate_ppm = tb.esp_ppm;
+        s_rate_known = true;
+    }
     double slope_hz = NAN;
     if (ok) {
         /* The old estimate, kept for the bias meter. A fast ESP timer
          * (esp_ppm > 0) reads periods long. */
         slope_hz = 1e6 / fit.period_us;
-        if (tb.rate_valid) slope_hz *= 1.0 + tb.esp_ppm * 1e-6;
+        if (held) slope_hz *= s_hold.step_us * 1e-6;
+        else if (tb.rate_valid) slope_hz *= 1.0 + tb.esp_ppm * 1e-6;
     }
 
     /* The window starts at the reference edge, which is the second boundary
      * to within the reference's offset (ms with the DS3231, us with GPS). */
-    int64_t utc_us = ok ? timebase_esp_to_utc_us(a) : 0;
-    /* Under PPS the reference edge is a UTC second: take it whole. The
-     * conversion goes through the steered system offset, whose tens of us
-     * of steering noise would otherwise land in the time error. */
-    if (utc_us > 0 && tb.quality == TB_TQ_PPS) utc_us = (utc_us + 500000) / 1000000 * 1000000;
+    const int64_t utc_us = !ok ? 0 : held ? held_utc_us : edge_utc(a, pps);
     mp_step_t st = { 0 };
     const bool tracked = ok && mp_track(&s_track, a, &fit, utc_us, &st);
     if (tracked && st.new_run) s_phase_runs++;
@@ -428,8 +547,8 @@ static void window_pass(int64_t a, int64_t b, int64_t now)
      * runs on. A run anchored under PPS keeps its anchor through a lapse. */
     static bool s_anchor_pps;
     if (tracked && st.new_run) {
-        s_anchor_pps = tb.quality == TB_TQ_PPS;
-    } else if (tracked && !s_anchor_pps && tb.quality == TB_TQ_PPS && utc_us > 0) {
+        s_anchor_pps = pps;
+    } else if (tracked && !s_anchor_pps && pps && utc_us > 0) {
         mp_track_reanchor(&s_track, utc_us);
         st.te_us = 0;
         s_anchor_pps = true;
@@ -476,7 +595,7 @@ static void window_pass(int64_t a, int64_t b, int64_t now)
             .edges = (uint8_t)(n > 255 ? 255 : n),
             /* Phase frequency: cycles per reference second by construction. */
             .flags = (uint8_t)(MAINS_REC_CORRECTED | MAINS_REC_PHASE |
-                               (((unsigned)tb.quality & 3u) << MAINS_REC_TQ_SHIFT)),
+                               (((unsigned)quality & 3u) << MAINS_REC_TQ_SHIFT)),
         };
     }
 
@@ -513,6 +632,31 @@ static void window_pass(int64_t a, int64_t b, int64_t now)
     portEXIT_CRITICAL(&s_mux);
 }
 
+/* The held seconds that are over by now. */
+static void hold_pass(int64_t now)
+{
+    for (;;) {
+        const int64_t a = hold_edge(s_hold.n), b = hold_edge(s_hold.n + 1);
+        if (b > now - HOLD_SETTLE_US) return;
+        const int64_t held = s_hold.utc0_us + s_hold.n * 1000000;
+        const int64_t utc = timebase_esp_to_utc_us(a);
+        if (utc && llabs(utc - held) > HOLD_UTC_TOL_US) {
+            /* Start again on the station clock's next whole second. */
+            const int64_t up = 1000000 - utc % 1000000;
+            s_hold.t0_us = a + up;
+            s_hold.utc0_us = utc + up;
+            s_hold.n = 0;
+            s_track.run = false;
+            s_pend.valid = false;
+            ESP_LOGW(TAG, "Held seconds %+lld ms from the station clock: laid out again",
+                     (long long)((held - utc) / 1000));
+            continue;
+        }
+        window_pass(a, b, held, now);
+        s_hold.n++;
+    }
+}
+
 /* Every reference second not yet fitted. */
 static void freq_pass(int64_t now)
 {
@@ -521,9 +665,21 @@ static void freq_pass(int64_t now)
     while (head - s_ref_tail >= 2) {
         const int64_t a = s_ref_ring[s_ref_tail % REF_RING];
         const int64_t b = s_ref_ring[(s_ref_tail + 1) % REF_RING];
-        window_pass(a, b, now);
         s_ref_tail++;
+        if (s_hold.on) {
+            s_hold.pairs = good_second(a, b) ? s_hold.pairs + 1 : 0;
+            continue;
+        }
+        /* A missed or false reference edge: leave the mains edges, the
+         * holdover may still want them. */
+        if (!good_second(a, b)) continue;
+        s_good_us = b;
+        if (a >= s_done_us) window_pass(a, b, 0, now);   /* else the holdover had these edges */
     }
+    if (!s_hold.on) hold_enter(now);
+    if (!s_hold.on) return;
+    hold_pass(now);
+    if (head != s_ref_tail) hold_exit(s_ref_ring[s_ref_tail % REF_RING], now);
 }
 
 int mains_records(uint32_t since, mains_rec_t *out, int max, uint32_t *first, uint32_t *next)
@@ -682,6 +838,7 @@ void mains_get_status(mains_status_t *out)
     const typeof(s_phase) ph = s_phase;
     const typeof(s_diag) dg = s_diag;
     const mp_gate_t gt = s_gate;
+    const bool held = s_hold.on;
     double sum = 0, lo = INFINITY, hi = -INFINITY;
     int valid = 0;
     for (int i = 0; i < s_hist.used; i++) {
@@ -732,8 +889,22 @@ void mains_get_status(mains_status_t *out)
     }
 
     const int64_t gate_us = last.ref_us - prev.ref_us;
-    if (!prev.ref_us || gate_us < GATE_MIN_US || gate_us > GATE_MAX_US ||
-        esp_timer_get_time() - last.ref_us >= GATE_STALE_US) return;
+    const bool gate_ok = prev.ref_us && gate_us >= GATE_MIN_US && gate_us <= GATE_MAX_US &&
+                         esp_timer_get_time() - last.ref_us < GATE_STALE_US;
+    if (!gate_ok && !held) return;
+
+    /* Time error from the phase tracker, at the newest fitted reference
+     * edge or held second; the mains clock is that edge's UTC plus it. */
+    if (ph.valid && now - ph.a_us < FIT_FRESH_US) {
+        out->time_error_ms = ph.te_us / 1000.0;
+        out->time_error_valid = true;
+        out->clock_utc_ms = (ph.utc_us + (int64_t)llround(ph.te_us)) / 1000;
+        out->anchor_age_s = (now - ph.anchor_us) / 1000000;
+    }
+    if (!gate_ok) {                              /* no gate in holdover: the fits stand in */
+        out->present = !isnan(out->freq_hz);
+        return;
+    }
 
     out->diag_gate_valid = true;
     out->diag_gate_us = (uint32_t)gate_us;
@@ -745,14 +916,6 @@ void mains_get_status(mains_status_t *out)
     if (avg_gates == MAINS_DIAG_AVG_GATES) {
         /* Gate duration is one reference second, not one ESP timer second. */
         out->diag_count_freq_hz = (double)avg_sum / MAINS_DIAG_AVG_GATES;
-    }
-    /* Time error from the phase tracker, at the newest fitted reference
-     * edge; the mains clock is that edge's UTC plus it. */
-    if (ph.valid && now - ph.a_us < FIT_FRESH_US) {
-        out->time_error_ms = ph.te_us / 1000.0;
-        out->time_error_valid = true;
-        out->clock_utc_ms = (ph.utc_us + (int64_t)llround(ph.te_us)) / 1000;
-        out->anchor_age_s = (now - ph.anchor_us) / 1000000;
     }
     /* The whole-cycle count's own time error, as the cross-check. */
     double cte;
